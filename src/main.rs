@@ -4,8 +4,15 @@ use std::process::ExitCode;
 
 use aes_steganography::{Cover, stego};
 use clap::{Args, Parser, Subcommand};
+use zeroize::Zeroizing;
 
-/// Hide data in PNG images (unencrypted for now).
+/// Environment variable read instead of prompting for the password.
+const PASSWORD_ENV: &str = "STEGO_PASSWORD";
+
+/// Hide password-encrypted data in PNG images.
+///
+/// The password is prompted for, or read from STEGO_PASSWORD when set
+/// (for scripts; it may be visible to other processes).
 #[derive(Parser)]
 #[command(version)]
 struct Cli {
@@ -15,7 +22,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Hide a message or file in a PNG image.
+    /// Encrypt a message or file and hide it in a PNG image.
     Hide {
         /// Cover image (PNG).
         #[arg(short, long)]
@@ -26,7 +33,7 @@ enum Command {
         #[command(flatten)]
         source: Source,
     },
-    /// Read hidden data from a PNG image.
+    /// Read and decrypt hidden data from a PNG image.
     Reveal {
         /// Stego image (PNG).
         #[arg(short, long)]
@@ -35,7 +42,7 @@ enum Command {
         #[arg(short, long)]
         output: Option<PathBuf>,
     },
-    /// Show how many bytes an image can hold.
+    /// Show how many bytes an image can hold, after encryption overhead.
     Capacity {
         /// Image (PNG).
         input: PathBuf,
@@ -81,7 +88,17 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 (None, None) => unreachable!("clap requires one source"),
             };
             let mut cover = Cover::load(&input)?;
-            let changed = stego::hide(&mut cover, &data, &mut rand::rng())?;
+            let capacity = stego::encrypted_capacity(&cover);
+            if data.len() > capacity {
+                return Err(format!(
+                    "message is {} bytes but the image only holds {capacity}",
+                    data.len()
+                )
+                .into());
+            }
+            let password = password(true)?;
+            let changed =
+                stego::hide_encrypted(&mut cover, password.as_bytes(), &data, &mut rand::rng())?;
             cover.save(&output)?;
             eprintln!(
                 "hid {} bytes, changed {changed} of {} color values",
@@ -90,9 +107,11 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             );
         }
         Command::Reveal { input, output } => {
-            let data = stego::reveal(&Cover::load(&input)?)?;
+            let cover = Cover::load(&input)?;
+            let password = password(false)?;
+            let data = stego::reveal_encrypted(&cover, password.as_bytes())?;
             match output {
-                Some(path) => std::fs::write(path, data)?,
+                Some(path) => std::fs::write(path, &data[..])?,
                 None => std::io::stdout().write_all(&data)?,
             }
         }
@@ -102,9 +121,28 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 "{}x{}: {} bytes",
                 cover.width,
                 cover.height,
-                (cover.capacity_bits() / 8).saturating_sub(4)
+                stego::encrypted_capacity(&cover)
             );
         }
     }
     Ok(())
+}
+
+/// Reads the password from [`PASSWORD_ENV`], or prompts for it (twice when
+/// `confirm`, so a typo can't lock the data away).
+fn password(confirm: bool) -> Result<Zeroizing<String>, Box<dyn std::error::Error>> {
+    if let Ok(password) = std::env::var(PASSWORD_ENV) {
+        return Ok(Zeroizing::new(password));
+    }
+    let password = Zeroizing::new(rpassword::prompt_password("Password: ")?);
+    if password.is_empty() {
+        return Err("password must not be empty".into());
+    }
+    if confirm {
+        let again = Zeroizing::new(rpassword::prompt_password("Repeat password: ")?);
+        if *again != *password {
+            return Err("passwords do not match".into());
+        }
+    }
+    Ok(password)
 }

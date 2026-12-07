@@ -18,6 +18,12 @@ pub enum Error {
     #[error("no hidden message found, or the image was altered")]
     NoMessage,
 
+    #[error("wrong password, or the image was altered")]
+    Decryption,
+
+    #[error("encryption failed")]
+    Encryption,
+
     #[error("output must be a .png file: {0}")]
     OutputNotPng(PathBuf),
 
