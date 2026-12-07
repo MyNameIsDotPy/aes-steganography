@@ -24,6 +24,15 @@ pub enum Error {
     #[error("encryption failed")]
     Encryption,
 
+    #[error("images differ in size: original is {original:?}, stego is {stego:?}")]
+    SizeMismatch {
+        original: (u32, u32),
+        stego: (u32, u32),
+    },
+
+    #[error("scale {scale} makes the image too large")]
+    ScaleTooLarge { scale: u32 },
+
     #[error("output must be a .png file: {0}")]
     OutputNotPng(PathBuf),
 

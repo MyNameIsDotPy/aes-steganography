@@ -2,8 +2,9 @@ use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use aes_steganography::visualize::{self, Channel};
 use aes_steganography::{Cover, stego};
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use zeroize::Zeroizing;
 
 /// Environment variable read instead of prompting for the password.
@@ -42,6 +43,29 @@ enum Command {
         #[arg(short, long)]
         output: Option<PathBuf>,
     },
+    /// Draw which color values hiding changed, comparing cover and stego.
+    ///
+    /// Changes are drawn over a dimmed gray copy of the cover. With
+    /// `--channel all`, each changed channel lights up in its own color.
+    /// With a single channel, +1 changes are amber and -1 changes sky blue.
+    /// Pink marks values that changed by more than 1 (wrong cover).
+    Diff {
+        /// Original cover image (PNG).
+        #[arg(short, long)]
+        original: PathBuf,
+        /// Stego image made from it (PNG).
+        #[arg(short, long)]
+        stego: PathBuf,
+        /// Where to write the picture (must be .png).
+        #[arg(short = 'O', long)]
+        output: PathBuf,
+        /// Which channel to show.
+        #[arg(short, long, value_enum, default_value_t = ChannelArg::All)]
+        channel: ChannelArg,
+        /// Blow each pixel up to an N x N block, to see small images.
+        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=64))]
+        scale: u32,
+    },
     /// Show how many bytes an image can hold, after encryption overhead.
     Capacity {
         /// Image (PNG).
@@ -58,6 +82,25 @@ struct Source {
     /// File to hide ("-" reads stdin).
     #[arg(short, long)]
     file: Option<PathBuf>,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum ChannelArg {
+    All,
+    R,
+    G,
+    B,
+}
+
+impl From<ChannelArg> for Channel {
+    fn from(arg: ChannelArg) -> Self {
+        match arg {
+            ChannelArg::All => Channel::All,
+            ChannelArg::R => Channel::Red,
+            ChannelArg::G => Channel::Green,
+            ChannelArg::B => Channel::Blue,
+        }
+    }
 }
 
 fn main() -> ExitCode {
@@ -113,6 +156,43 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             match output {
                 Some(path) => std::fs::write(path, &data[..])?,
                 None => std::io::stdout().write_all(&data)?,
+            }
+        }
+        Command::Diff {
+            original,
+            stego,
+            output,
+            channel,
+            scale,
+        } => {
+            let original = Cover::load(&original)?;
+            let (picture, stats) =
+                visualize::diff_map(&original, &Cover::load(&stego)?, channel.into(), scale)?;
+            picture.save(&output)?;
+
+            let total_values = original.rgb.len();
+            let pct = |n: usize| 100.0 * n as f64 / total_values.max(1) as f64;
+            eprintln!(
+                "changed {} of {total_values} color values ({:.2}%)",
+                stats.total(),
+                pct(stats.total())
+            );
+            eprintln!(
+                "  per channel: R {}  G {}  B {}",
+                stats.changed[0], stats.changed[1], stats.changed[2]
+            );
+            eprintln!(
+                "  direction:   +1 {}  -1 {}  other {}",
+                stats.plus_one, stats.minus_one, stats.other
+            );
+            if let Some(last) = stats.last_changed {
+                let row = last / 3 / original.width.max(1) as usize;
+                eprintln!(
+                    "  changes end at value {last} (row {} of {}, {:.2}% of the image)",
+                    row + 1,
+                    original.height,
+                    pct(last + 1)
+                );
             }
         }
         Command::Capacity { input } => {

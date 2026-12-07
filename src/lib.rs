@@ -9,6 +9,7 @@ pub mod error;
 pub mod image_io;
 pub mod lsb;
 pub mod stego;
+pub mod visualize;
 
 pub use error::{Error, Result};
 pub use image_io::Cover;
