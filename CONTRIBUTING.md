@@ -18,6 +18,25 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
+## Frontend and API
+
+The teaching site lives in `web/` (React + Vite) and talks to `server/` (axum over the library).
+
+Everything in containers:
+
+```sh
+docker compose up --build        # http://localhost:8080  (WEB_PORT=… to change it)
+```
+
+For development, with hot reload:
+
+```sh
+PORT=8080 cargo run -p stego-server      # API
+cd web && npm ci && npm run dev          # http://localhost:5173, proxies /api to :8080
+```
+
+Before pushing frontend changes, `cd web && npm run build` (typecheck + build) must pass.
+
 ## Releases
 
 1. Bump `version` in `Cargo.toml` on a branch and merge it.
