@@ -13,6 +13,8 @@
 
 use aes::Aes256;
 use aes::cipher::{KeyIvInit, StreamCipher};
+use std::collections::HashMap;
+
 use zeroize::Zeroize;
 
 use crate::error::{Error, Result};
@@ -86,41 +88,56 @@ impl Drop for KeyStream {
 /// Positions handed out by [`take`](Self::take) are never handed out again,
 /// even when later calls use a different keystream. That is how the second
 /// stage of the payload skips the positions of the first.
+///
+/// The shuffled array is not stored: only the cells a swap has touched are
+/// kept in a map, so memory grows with the positions taken, not with the
+/// image. The result is the same as shuffling a full `0..len` array.
 pub struct Permutation {
-    order: Vec<usize>,
+    len: usize,
     fixed: usize,
+    /// Cells whose value is no longer their own index.
+    moved: HashMap<usize, usize>,
 }
 
 impl Permutation {
     pub fn new(len: usize) -> Self {
         Self {
-            order: (0..len).collect(),
+            len,
             fixed: 0,
+            moved: HashMap::new(),
         }
     }
 
     /// Positions not handed out yet.
     pub fn remaining(&self) -> usize {
-        self.order.len() - self.fixed
+        self.len - self.fixed
     }
 
     /// Fixes the next `n` positions with random numbers from `stream` and
     /// returns them, in the order the bits go.
-    pub fn take(&mut self, n: usize, stream: &mut KeyStream) -> Result<&[usize]> {
+    pub fn take(&mut self, n: usize, stream: &mut KeyStream) -> Result<Vec<usize>> {
         if n > self.remaining() {
             return Err(Error::NotEnoughPositions {
                 positions: self.remaining(),
                 bits: n,
             });
         }
-        let len = self.order.len();
         let start = self.fixed;
+        let mut out = Vec::with_capacity(n);
         for i in start..start + n {
-            let j = i + stream.below((len - i) as u64) as usize;
-            self.order.swap(i, j);
+            let j = i + stream.below((self.len - i) as u64) as usize;
+            // Swap cells i and j. Cell i is fixed from now on, so only
+            // cell j needs to remember what it holds.
+            let at_i = self.moved.remove(&i).unwrap_or(i);
+            let at_j = if j == i {
+                at_i
+            } else {
+                self.moved.insert(j, at_i).unwrap_or(j)
+            };
+            out.push(at_j);
         }
         self.fixed += n;
-        Ok(&self.order[start..self.fixed])
+        Ok(out)
     }
 }
 
@@ -167,16 +184,36 @@ mod tests {
         667860, 960458, 575582, 73195, 328596, 287228, 819277, 292994,
     ];
 
+    /// The sparse shuffle against a plain one over a full array.
+    #[test]
+    fn matches_a_full_fisher_yates() {
+        let len = 300;
+        let mut full: Vec<usize> = (0..len).collect();
+        let mut ks = KeyStream::new(&[5; 32]);
+        for i in 0..len {
+            let j = i + ks.below((len - i) as u64) as usize;
+            full.swap(i, j);
+        }
+        let mut perm = Permutation::new(len);
+        let mut a = perm.take(100, &mut KeyStream::new(&[5; 32])).unwrap();
+        // Continuing with the same stream must give the same as one call.
+        let mut ks = KeyStream::new(&[5; 32]);
+        let mut sparse = Permutation::new(len);
+        let first = sparse.take(100, &mut ks).unwrap();
+        let rest = sparse.take(200, &mut ks).unwrap();
+        assert_eq!(first, a);
+        a.extend(rest);
+        assert_eq!(a, full);
+    }
+
     #[test]
     fn same_key_same_order() {
         let a = Permutation::new(10_000)
             .take(500, &mut KeyStream::new(&[1; 32]))
-            .unwrap()
-            .to_vec();
+            .unwrap();
         let b = Permutation::new(10_000)
             .take(500, &mut KeyStream::new(&[1; 32]))
-            .unwrap()
-            .to_vec();
+            .unwrap();
         assert_eq!(a, b);
     }
 
@@ -184,12 +221,10 @@ mod tests {
     fn other_key_other_order() {
         let a = Permutation::new(10_000)
             .take(500, &mut KeyStream::new(&[1; 32]))
-            .unwrap()
-            .to_vec();
+            .unwrap();
         let b = Permutation::new(10_000)
             .take(500, &mut KeyStream::new(&[2; 32]))
-            .unwrap()
-            .to_vec();
+            .unwrap();
         let same = a.iter().zip(&b).filter(|(x, y)| x == y).count();
         assert!(same < 5, "{same} positions in common");
     }
@@ -199,10 +234,10 @@ mod tests {
         let mut perm = Permutation::new(1000);
         let mut seen = HashSet::new();
         for p in perm.take(128, &mut KeyStream::new(&[3; 32])).unwrap() {
-            assert!(seen.insert(*p));
+            assert!(seen.insert(p));
         }
         for p in perm.take(872, &mut KeyStream::new(&[4; 32])).unwrap() {
-            assert!(seen.insert(*p));
+            assert!(seen.insert(p));
         }
         assert_eq!(seen.len(), 1000);
         assert_eq!(perm.remaining(), 0);
