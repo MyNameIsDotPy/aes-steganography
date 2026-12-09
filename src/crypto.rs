@@ -114,6 +114,12 @@ fn derive_key(password: &[u8], salt: &[u8]) -> Result<Zeroizing<[u8; KEY_LEN]>> 
     Ok(key)
 }
 
+/// Argon2id cost: (memory in KiB, passes, lanes).
+pub fn kdf_cost() -> (u32, u32, u32) {
+    let p = kdf_params();
+    (p.m_cost(), p.t_cost(), p.p_cost())
+}
+
 /// Argon2's defaults (19 MiB, 2 passes, 1 lane), the OWASP minimum for
 /// Argon2id. Tests use the cheapest valid settings so proptest stays fast.
 fn kdf_params() -> Params {

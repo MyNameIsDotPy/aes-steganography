@@ -4,9 +4,10 @@
 //! `(y * width + x) * 3 + channel`. Alpha, when present, is kept apart and
 //! never carries data.
 
+use std::io::Cursor;
 use std::path::Path;
 
-use image::{ImageFormat, ImageReader, RgbImage, RgbaImage};
+use image::{DynamicImage, ImageFormat, ImageReader, Limits, RgbImage, RgbaImage};
 
 use crate::error::{Error, Result};
 
@@ -28,8 +29,23 @@ impl Cover {
     /// so the saved stego image may differ from the source in format.
     pub fn load(path: &Path) -> Result<Self> {
         let image = ImageReader::open(path)?.with_guessed_format()?.decode()?;
-        let (width, height) = (image.width(), image.height());
+        Ok(Self::from_image(image))
+    }
 
+    /// Decodes an image from memory, refusing anything wider or taller
+    /// than `max_side` before allocating it (so a small file can't claim a
+    /// huge image).
+    pub fn decode(bytes: &[u8], max_side: u32) -> Result<Self> {
+        let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
+        let mut limits = Limits::default();
+        limits.max_image_width = Some(max_side);
+        limits.max_image_height = Some(max_side);
+        reader.limits(limits);
+        Ok(Self::from_image(reader.decode()?))
+    }
+
+    fn from_image(image: DynamicImage) -> Self {
+        let (width, height) = (image.width(), image.height());
         if image.color().has_alpha() {
             let rgba = image.into_rgba8().into_raw();
             let mut rgb = Vec::with_capacity(rgba.len() / 4 * 3);
@@ -38,20 +54,45 @@ impl Cover {
                 rgb.extend_from_slice(&px[..3]);
                 alpha.push(px[3]);
             }
-            Ok(Self {
+            Self {
                 width,
                 height,
                 rgb,
                 alpha: Some(alpha),
-            })
+            }
         } else {
-            Ok(Self {
+            Self {
                 width,
                 height,
                 rgb: image.into_rgb8().into_raw(),
                 alpha: None,
-            })
+            }
         }
+    }
+
+    /// Encodes as PNG in memory.
+    pub fn to_png(&self) -> Result<Vec<u8>> {
+        let mut out = Cursor::new(Vec::new());
+        match &self.alpha {
+            None => RgbImage::from_raw(self.width, self.height, self.rgb.clone())
+                .expect("rgb buffer matches dimensions")
+                .write_to(&mut out, ImageFormat::Png)?,
+            Some(_) => RgbaImage::from_raw(self.width, self.height, self.rgba())
+                .expect("rgba buffer matches dimensions")
+                .write_to(&mut out, ImageFormat::Png)?,
+        }
+        Ok(out.into_inner())
+    }
+
+    fn rgba(&self) -> Vec<u8> {
+        let alpha = self.alpha.as_deref().unwrap_or(&[]);
+        self.rgb
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .zip(alpha)
+            .flat_map(|(px, &a)| [px[0], px[1], px[2], a])
+            .collect()
     }
 
     /// Saves as PNG. Any lossy format would destroy the hidden bits, so the
@@ -68,19 +109,9 @@ impl Cover {
             None => RgbImage::from_raw(self.width, self.height, self.rgb.clone())
                 .expect("rgb buffer matches dimensions")
                 .save_with_format(path, ImageFormat::Png)?,
-            Some(alpha) => {
-                let rgba = self
-                    .rgb
-                    .as_chunks::<3>()
-                    .0
-                    .iter()
-                    .zip(alpha)
-                    .flat_map(|(px, &a)| [px[0], px[1], px[2], a])
-                    .collect();
-                RgbaImage::from_raw(self.width, self.height, rgba)
-                    .expect("rgba buffer matches dimensions")
-                    .save_with_format(path, ImageFormat::Png)?
-            }
+            Some(_) => RgbaImage::from_raw(self.width, self.height, self.rgba())
+                .expect("rgba buffer matches dimensions")
+                .save_with_format(path, ImageFormat::Png)?,
         }
         Ok(())
     }
@@ -129,6 +160,34 @@ mod tests {
         std::fs::remove_file(&path).ok();
         assert_eq!(loaded, cover);
         assert_eq!(loaded.capacity_bits(), 6);
+    }
+
+    #[test]
+    fn png_in_memory_roundtrip() {
+        for alpha in [None, Some(vec![9, 200])] {
+            let cover = Cover {
+                width: 2,
+                height: 1,
+                rgb: vec![1, 2, 3, 4, 5, 6],
+                alpha,
+            };
+            let png = cover.to_png().unwrap();
+            assert_eq!(Cover::decode(&png, 16).unwrap(), cover);
+        }
+    }
+
+    #[test]
+    fn decode_refuses_oversized_images() {
+        let cover = Cover {
+            width: 20,
+            height: 1,
+            rgb: vec![0; 60],
+            alpha: None,
+        };
+        let png = cover.to_png().unwrap();
+        assert!(Cover::decode(&png, 19).is_err());
+        assert!(Cover::decode(&png, 20).is_ok());
+        assert!(Cover::decode(b"not an image", 20).is_err());
     }
 
     #[test]
