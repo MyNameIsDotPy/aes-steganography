@@ -66,7 +66,7 @@ enum Command {
         #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=64))]
         scale: u32,
     },
-    /// Show how many bytes an image can hold, after encryption overhead.
+    /// Show how many bytes an image can hold, after the 49-byte overhead.
     Capacity {
         /// Image (PNG).
         input: PathBuf,
@@ -211,7 +211,11 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
 /// `confirm`, so a typo can't lock the data away).
 fn password(confirm: bool) -> Result<Zeroizing<String>, Box<dyn std::error::Error>> {
     if let Ok(password) = std::env::var(PASSWORD_ENV) {
-        return Ok(Zeroizing::new(password));
+        let password = Zeroizing::new(password);
+        if password.is_empty() {
+            return Err(format!("{PASSWORD_ENV} must not be empty").into());
+        }
+        return Ok(password);
     }
     let password = Zeroizing::new(rpassword::prompt_password("Password: ")?);
     if password.is_empty() {
