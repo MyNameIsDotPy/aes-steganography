@@ -1,0 +1,11 @@
+# Context for server/Dockerfile (repository root). Keep it to the crates.
+.git
+.github
+target
+web
+docs
+tests
+*.pdf
+**/node_modules
+**/*.md
+compose.yaml
