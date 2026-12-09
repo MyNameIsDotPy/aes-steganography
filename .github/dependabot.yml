@@ -14,3 +14,17 @@ updates:
     groups:
       actions:
         patterns: ["*"]
+  - package-ecosystem: npm
+    directory: /web
+    schedule:
+      interval: weekly
+    groups:
+      web-deps:
+        patterns: ["*"]
+  - package-ecosystem: docker
+    directories: ["/server", "/web"]
+    schedule:
+      interval: weekly
+    groups:
+      base-images:
+        patterns: ["*"]
