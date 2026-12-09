@@ -15,9 +15,8 @@ pub enum Error {
     #[error("position {position} is outside the image ({len} values)")]
     PositionOutOfRange { position: usize, len: usize },
 
-    #[error("no hidden message found, or the image was altered")]
-    NoMessage,
-
+    /// Wrong password, no message, or a damaged image: deliberately one
+    /// error, so a failed reveal tells an attacker nothing.
     #[error("wrong password, or the image was altered")]
     Decryption,
 

@@ -131,7 +131,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 (None, None) => unreachable!("clap requires one source"),
             };
             let mut cover = Cover::load(&input)?;
-            let capacity = stego::encrypted_capacity(&cover);
+            let capacity = stego::capacity(&cover);
             if data.len() > capacity {
                 return Err(format!(
                     "message is {} bytes but the image only holds {capacity}",
@@ -140,8 +140,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 .into());
             }
             let password = password(true)?;
-            let changed =
-                stego::hide_encrypted(&mut cover, password.as_bytes(), &data, &mut rand::rng())?;
+            let changed = stego::hide(&mut cover, password.as_bytes(), &data, &mut rand::rng())?;
             cover.save(&output)?;
             eprintln!(
                 "hid {} bytes, changed {changed} of {} color values",
@@ -152,7 +151,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         Command::Reveal { input, output } => {
             let cover = Cover::load(&input)?;
             let password = password(false)?;
-            let data = stego::reveal_encrypted(&cover, password.as_bytes())?;
+            let data = stego::reveal(&cover, password.as_bytes())?;
             match output {
                 Some(path) => std::fs::write(path, &data[..])?,
                 None => std::io::stdout().write_all(&data)?,
@@ -201,7 +200,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 "{}x{}: {} bytes",
                 cover.width,
                 cover.height,
-                stego::encrypted_capacity(&cover)
+                stego::capacity(&cover)
             );
         }
     }
