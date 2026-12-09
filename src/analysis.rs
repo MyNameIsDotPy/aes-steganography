@@ -102,6 +102,26 @@ fn chi_square_of(histogram: &[u64; 256]) -> ChiSquare {
     }
 }
 
+/// The simplest attack: read the LSBs of the first values in order, pack
+/// them into bytes and measure the share that is printable ASCII (space to
+/// `~`, tab, newline). Text hidden in order reads back almost all printable;
+/// random bits give about 38 %. The chi-square attack misses plain text
+/// (its bits are not random), this does not.
+pub fn printable_share(values: &[u8], bytes: usize) -> f64 {
+    let n = bytes.min(values.len() / 8);
+    if n == 0 {
+        return 0.0;
+    }
+    let printable = values[..n * 8]
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|chunk| chunk.iter().fold(0u8, |byte, v| (byte << 1) | (v & 1)))
+        .filter(|&b| matches!(b, b' '..=b'~' | b'\n' | b'\t'))
+        .count();
+    printable as f64 / n as f64
+}
+
 /// How random a byte string looks, bit by bit.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BitStats {
@@ -358,6 +378,19 @@ mod tests {
         assert!((random.ones - 0.5).abs() < 0.02);
         assert!(random.entropy > 7.9);
         assert!(text.entropy < 5.0);
+    }
+
+    #[test]
+    fn direct_read_finds_plain_text() {
+        let mut rng = StdRng::seed_from_u64(8);
+        let mut values = natural_cover(80_000, &mut rng);
+        let clean = printable_share(&values, 4096);
+        assert!(clean < 0.6, "{clean}");
+        let text = "texto en claro escondido en orden. ".repeat(200);
+        let bits = crate::bits::to_bits(text.as_bytes());
+        let positions: Vec<usize> = (0..bits.len()).collect();
+        lsb::replace(&mut values, &positions, &bits).unwrap();
+        assert!(printable_share(&values, 4096) > 0.99);
     }
 
     #[test]
