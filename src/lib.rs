@@ -1,7 +1,23 @@
 //! Hides password-encrypted data in PNG images with LSB matching.
 //!
-//! The key-driven permutation and the masked header are not implemented
-//! yet; see `docs/` for the full design.
+//! Three pieces, as in the design document in `docs/`:
+//!
+//! - **What** is written: the data sealed with AES-256-GCM ([`crypto`]),
+//!   which looks like random bits.
+//! - **Where** it goes: a partial Fisher-Yates shuffle of the color values
+//!   driven by the password ([`perm`]).
+//! - **How** each bit is written: LSB matching, ±1 at most ([`lsb`]).
+//!
+//! The password goes through Argon2id and HKDF-SHA256 into `k_aes`,
+//! `k_perm` and `k_hdr`. [`stego`] puts it together into format v1.
+//!
+//! One deviation from the document: the shuffle's random numbers come from
+//! AES-256-CTR keyed with `k_perm` (its 15 round keys), not from ChaCha20.
+//! Both are keyed stream generators; this way every random bit in the
+//! system comes from AES.
+//!
+//! [`analysis`] and [`visualize`] measure the result: chi-square attack,
+//! PSNR, LSB plane and change maps.
 
 pub mod analysis;
 pub mod bits;

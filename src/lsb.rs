@@ -2,8 +2,8 @@
 //!
 //! Works on a flat buffer of color values and a list of positions into it.
 //! It knows nothing about images, keys or permutations: the caller decides
-//! which positions to use, so the key-driven permutation can plug in later
-//! without changing this module.
+//! which positions to use ([`crate::stego`] takes them from
+//! [`crate::perm::Permutation`]).
 
 use rand::{Rng, RngExt};
 

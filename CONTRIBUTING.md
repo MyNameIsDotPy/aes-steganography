@@ -35,4 +35,12 @@ cargo test
 
 Dependabot opens weekly grouped PRs for Cargo crates and GitHub Actions. They go through the same CI.
 
-Any change to how positions are derived (ChaCha20 keystream, Fisher-Yates, Argon2 parameters) breaks every existing stego image. Those changes need a format version bump.
+## Stego format
+
+Format v1 is defined in `src/stego.rs`. Any change to how keys or positions are derived breaks every existing stego image and needs a bump of `stego::VERSION`. That includes:
+
+- Argon2 parameters, the application salt and the HKDF `info` labels (`src/crypto.rs`)
+- the AES-256-CTR keystream, the rejection rule or the Fisher-Yates shuffle (`src/perm.rs`)
+- the payload layout, the header or the bit order (`src/stego.rs`, `src/bits.rs`)
+
+`perm::tests::aes256_ctr_known_answer` and `perm::tests::golden_positions` pin the position order: if one of them fails, the format changed.
