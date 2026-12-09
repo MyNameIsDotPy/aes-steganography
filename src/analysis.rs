@@ -122,6 +122,72 @@ pub fn printable_share(values: &[u8], bytes: usize) -> f64 {
     printable as f64 / n as f64
 }
 
+/// RS steganalysis (Fridrich, Goljan and Du, 2001): estimates how much of
+/// the image carries LSB-replaced bits, from 0 to 1, wherever they are.
+///
+/// Pixels are taken in groups of four along each row, per channel. A
+/// group is regular when flipping LSBs with the mask `[0, 1, 1, 0]` makes
+/// it rougher, singular when smoother. In a clean image, flipping
+/// (2k <-> 2k+1) and shifted flipping (2k-1 <-> 2k) change roughness about
+/// equally; LSB replacement breaks that symmetry in a way that grows with
+/// the message length, which the estimate solves for. LSB matching does
+/// not fit the model, so it is estimated much lower than its real rate.
+pub fn rs_estimate(cover: &Cover) -> f64 {
+    const MASK: [bool; 4] = [false, true, true, false];
+    let width = cover.width as usize;
+    let flipped: Vec<u8> = cover.rgb.iter().map(|v| v ^ 1).collect();
+    let counts = |values: &[u8]| {
+        // (R_M, S_M, R_-M, S_-M) as fractions of the groups.
+        let mut c = [0usize; 4];
+        let mut groups = 0usize;
+        for row in values.chunks_exact(width * 3) {
+            for channel in 0..3 {
+                let line: Vec<i16> = row
+                    .iter()
+                    .skip(channel)
+                    .step_by(3)
+                    .map(|&v| i16::from(v))
+                    .collect();
+                for g in line.as_chunks::<4>().0 {
+                    let f0 = roughness(g);
+                    let pos =
+                        roughness(&std::array::from_fn(
+                            |i| if MASK[i] { g[i] ^ 1 } else { g[i] },
+                        ));
+                    let neg = roughness(&std::array::from_fn(|i| {
+                        if MASK[i] { ((g[i] + 1) ^ 1) - 1 } else { g[i] }
+                    }));
+                    c[0] += usize::from(pos > f0);
+                    c[1] += usize::from(pos < f0);
+                    c[2] += usize::from(neg > f0);
+                    c[3] += usize::from(neg < f0);
+                    groups += 1;
+                }
+            }
+        }
+        c.map(|x| x as f64 / groups.max(1) as f64)
+    };
+    let [rm0, sm0, rn0, sn0] = counts(&cover.rgb);
+    let [rm1, sm1, rn1, sn1] = counts(&flipped);
+    let (d0, d1) = (rm0 - sm0, rm1 - sm1);
+    let (dn0, dn1) = (rn0 - sn0, rn1 - sn1);
+    let a = 2.0 * (d1 + d0);
+    let b = dn0 - dn1 - d1 - 3.0 * d0;
+    let c = d0 - dn0;
+    let z = if a.abs() < 1e-12 {
+        if b.abs() < 1e-12 { return 0.0 } else { -c / b }
+    } else {
+        let disc = (b * b - 4.0 * a * c).max(0.0).sqrt();
+        let (z1, z2) = ((-b + disc) / (2.0 * a), (-b - disc) / (2.0 * a));
+        if z1.abs() < z2.abs() { z1 } else { z2 }
+    };
+    (z / (z - 0.5)).clamp(0.0, 1.0)
+}
+
+fn roughness(g: &[i16; 4]) -> i16 {
+    (g[1] - g[0]).abs() + (g[2] - g[1]).abs() + (g[3] - g[2]).abs()
+}
+
 /// How random a byte string looks, bit by bit.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BitStats {
@@ -391,6 +457,35 @@ mod tests {
         let positions: Vec<usize> = (0..bits.len()).collect();
         lsb::replace(&mut values, &positions, &bits).unwrap();
         assert!(printable_share(&values, 4096) > 0.99);
+    }
+
+    #[test]
+    fn rs_sees_replacement_wherever_it_is() {
+        use crate::perm::{KeyStream, Permutation};
+        use crate::sample;
+        let cover = sample::scene(320, 200, 4);
+        let n = cover.rgb.len();
+        let mut rng = StdRng::seed_from_u64(6);
+        let estimate = |rate: f64, matching: bool, rng: &mut StdRng| {
+            let k = (n as f64 * rate) as usize;
+            let bits: Vec<bool> = (0..k).map(|_| rng.random()).collect();
+            let positions = Permutation::new(n)
+                .take(k, &mut KeyStream::new(&[2; 32]))
+                .unwrap();
+            let mut c = cover.clone();
+            if matching {
+                lsb::embed(&mut c.rgb, &positions, &bits, rng).unwrap();
+            } else {
+                lsb::replace(&mut c.rgb, &positions, &bits).unwrap();
+            }
+            rs_estimate(&c)
+        };
+        let clean = rs_estimate(&cover);
+        let replaced = estimate(0.3, false, &mut rng);
+        let matched = estimate(0.3, true, &mut rng);
+        assert!(clean < 0.05, "clean {clean}");
+        assert!((replaced - 0.3).abs() < 0.08, "replaced {replaced}");
+        assert!(matched < replaced, "matched {matched}");
     }
 
     #[test]
