@@ -19,6 +19,7 @@
 //! [`analysis`] and [`visualize`] measure the result: chi-square attack,
 //! PSNR, LSB plane and change maps.
 
+pub mod aes_rounds;
 pub mod analysis;
 pub mod bits;
 pub mod crypto;
