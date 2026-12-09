@@ -8,6 +8,7 @@ pub mod crypto;
 pub mod error;
 pub mod image_io;
 pub mod lsb;
+pub mod perm;
 pub mod stego;
 pub mod visualize;
 
