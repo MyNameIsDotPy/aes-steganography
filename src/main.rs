@@ -67,6 +67,24 @@ enum Command {
         #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=64))]
         scale: u32,
     },
+    /// Draw the least significant bits of an image.
+    ///
+    /// White where the LSB is 1, black where it is 0. Natural structure
+    /// shows as bands; data written in order shows as a block of noise.
+    LsbPlane {
+        /// Image (PNG).
+        #[arg(short, long)]
+        input: PathBuf,
+        /// Where to write the picture (must be .png).
+        #[arg(short = 'O', long)]
+        output: PathBuf,
+        /// Which channel to show (`all` colors each channel's bit).
+        #[arg(short, long, value_enum, default_value_t = ChannelArg::G)]
+        channel: ChannelArg,
+        /// Blow each pixel up to an N x N block, to see small images.
+        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=64))]
+        scale: u32,
+    },
     /// Run the chi-square attack (Westfeld-Pfitzmann) on an image.
     ///
     /// Looks at the first part of the image, where a naive detector looks
@@ -210,6 +228,14 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 "  PSNR:        {:.2} dB",
                 analysis::psnr(&original, &stego)?
             );
+        }
+        Command::LsbPlane {
+            input,
+            output,
+            channel,
+            scale,
+        } => {
+            visualize::lsb_plane(&Cover::load(&input)?, channel.into(), scale)?.save(&output)?;
         }
         Command::Analyze { input, fraction } => {
             let cover = Cover::load(&input)?;

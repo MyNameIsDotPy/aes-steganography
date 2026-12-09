@@ -11,6 +11,9 @@
 //!
 //! Values that differ by more than 1 (the stego image did not come from
 //! this cover) are drawn in pink.
+//!
+//! [`lsb_plane`] draws the least significant bits themselves: natural
+//! structure shows as bands, sequentially written data as a block of noise.
 
 use crate::error::{Error, Result};
 use crate::image_io::Cover;
@@ -130,6 +133,33 @@ pub fn diff_map(
     Ok((upscale(&image, scale.max(1))?, stats))
 }
 
+/// Draws the LSB plane of `cover`, each pixel blown up to a `scale` x
+/// `scale` block.
+///
+/// With a single channel, a pixel is white when that channel's LSB is 1
+/// and black when it is 0. With [`Channel::All`], each channel shows its own
+/// LSB (red, green and blue at 0 or 255).
+pub fn lsb_plane(cover: &Cover, channel: Channel, scale: u32) -> Result<Cover> {
+    let bit = |v: u8| if v & 1 == 1 { 255 } else { 0 };
+    let rgb = cover
+        .rgb
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .flat_map(|px| match channel.index() {
+            None => px.map(bit),
+            Some(c) => [bit(px[c]); 3],
+        })
+        .collect();
+    let image = Cover {
+        width: cover.width,
+        height: cover.height,
+        rgb,
+        alpha: None,
+    };
+    upscale(&image, scale.max(1))
+}
+
 /// The pixel's luminance at 40% of its brightness, as gray.
 fn dimmed_gray(px: &[u8; 3]) -> [u8; 3] {
     let luma = (299 * u32::from(px[0]) + 587 * u32::from(px[1]) + 114 * u32::from(px[2])) / 1000;
@@ -228,6 +258,16 @@ mod tests {
     fn size_mismatch_is_an_error() {
         let err = diff_map(&cover(vec![0; 3]), &cover(vec![0; 6]), Channel::All, 1).unwrap_err();
         assert!(matches!(err, Error::SizeMismatch { .. }));
+    }
+
+    #[test]
+    fn lsb_plane_shows_last_bits() {
+        let c = cover(vec![1, 2, 3, 4, 5, 6]);
+        let plane = lsb_plane(&c, Channel::All, 1).unwrap();
+        assert_eq!(plane.rgb, [255, 0, 255, 0, 255, 0]);
+        let green = lsb_plane(&c, Channel::Green, 1).unwrap();
+        assert_eq!(green.rgb, [0, 0, 0, 255, 255, 255]);
+        assert_eq!(lsb_plane(&c, Channel::Red, 3).unwrap().width, 6);
     }
 
     #[test]
