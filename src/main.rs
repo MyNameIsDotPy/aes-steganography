@@ -2,6 +2,7 @@ use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use aes_steganography::analysis;
 use aes_steganography::visualize::{self, Channel};
 use aes_steganography::{Cover, stego};
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -65,6 +66,18 @@ enum Command {
         /// Blow each pixel up to an N x N block, to see small images.
         #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=64))]
         scale: u32,
+    },
+    /// Run the chi-square attack (Westfeld-Pfitzmann) on an image.
+    ///
+    /// Looks at the first part of the image, where a naive detector looks
+    /// for sequentially embedded data. A probability close to 1 means
+    /// LSB-replaced data is likely there.
+    Analyze {
+        /// Image (PNG).
+        input: PathBuf,
+        /// Fraction of the color values to test, from the top of the image.
+        #[arg(long, default_value_t = 0.1, value_parser = parse_fraction)]
+        fraction: f64,
     },
     /// Show how many bytes an image can hold, after the 49-byte overhead.
     Capacity {
@@ -165,8 +178,8 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             scale,
         } => {
             let original = Cover::load(&original)?;
-            let (picture, stats) =
-                visualize::diff_map(&original, &Cover::load(&stego)?, channel.into(), scale)?;
+            let stego = Cover::load(&stego)?;
+            let (picture, stats) = visualize::diff_map(&original, &stego, channel.into(), scale)?;
             picture.save(&output)?;
 
             let total_values = original.rgb.len();
@@ -193,6 +206,25 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     pct(last + 1)
                 );
             }
+            eprintln!(
+                "  PSNR:        {:.2} dB",
+                analysis::psnr(&original, &stego)?
+            );
+        }
+        Command::Analyze { input, fraction } => {
+            let cover = Cover::load(&input)?;
+            let n = (cover.rgb.len() as f64 * fraction).ceil() as usize;
+            let sample = &cover.rgb[..n.min(cover.rgb.len())];
+            println!(
+                "chi-square over the first {:.0}% ({n} values):",
+                fraction * 100.0
+            );
+            let all = analysis::chi_square(sample.iter().copied());
+            println!("  all channels  p = {:.4}", all.probability);
+            for (name, c) in [("R", 0), ("G", 1), ("B", 2)] {
+                let result = analysis::chi_square(sample.iter().skip(c).step_by(3).copied());
+                println!("  {name}             p = {:.4}", result.probability);
+            }
         }
         Command::Capacity { input } => {
             let cover = Cover::load(&input)?;
@@ -205,6 +237,13 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     Ok(())
+}
+
+fn parse_fraction(s: &str) -> Result<f64, String> {
+    match s.parse::<f64>() {
+        Ok(f) if f > 0.0 && f <= 1.0 => Ok(f),
+        _ => Err("must be a number in (0, 1]".into()),
+    }
 }
 
 /// Reads the password from [`PASSWORD_ENV`], or prompts for it (twice when

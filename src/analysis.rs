@@ -1,0 +1,281 @@
+//! Measurements from the design document: how visible and how detectable
+//! the hidden data is.
+//!
+//! - [`psnr`]: peak signal-to-noise ratio between cover and stego image.
+//!   Above 40 dB the change is considered imperceptible.
+//! - [`chi_square`]: the chi-square attack of Westfeld and Pfitzmann. LSB
+//!   replacement with random bits evens out each pair of values (2k, 2k+1),
+//!   because it only moves values inside their pair. The attack measures
+//!   how even the pairs are and returns the probability that a message is
+//!   there. A naive detector runs it on the first part of the image, where
+//!   sequential embedding starts.
+
+use crate::error::{Error, Result};
+use crate::image_io::Cover;
+
+/// PSNR in decibels over all RGB values. Infinite when nothing changed.
+pub fn psnr(original: &Cover, stego: &Cover) -> Result<f64> {
+    if (original.width, original.height) != (stego.width, stego.height) {
+        return Err(Error::SizeMismatch {
+            original: (original.width, original.height),
+            stego: (stego.width, stego.height),
+        });
+    }
+    let n = original.rgb.len().max(1) as f64;
+    let squared: u64 = original
+        .rgb
+        .iter()
+        .zip(&stego.rgb)
+        .map(|(&a, &b)| u64::from(a.abs_diff(b)).pow(2))
+        .sum();
+    let mse = squared as f64 / n;
+    Ok(if mse == 0.0 {
+        f64::INFINITY
+    } else {
+        10.0 * (255.0 * 255.0 / mse).log10()
+    })
+}
+
+/// Result of [`chi_square`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ChiSquare {
+    pub statistic: f64,
+    pub degrees_of_freedom: usize,
+    /// Probability that the values carry LSB-replaced data, from 0 to 1.
+    pub probability: f64,
+}
+
+/// Pairs with fewer values than this between them are left out: their
+/// expected count is too small for the chi-square approximation.
+const MIN_PAIR_COUNT: u64 = 10;
+
+/// Runs the chi-square attack over `values`.
+pub fn chi_square<I: IntoIterator<Item = u8>>(values: I) -> ChiSquare {
+    let mut histogram = [0u64; 256];
+    for v in values {
+        histogram[usize::from(v)] += 1;
+    }
+    let mut statistic = 0.0;
+    let mut categories = 0usize;
+    for pair in histogram.as_chunks::<2>().0 {
+        let total = pair[0] + pair[1];
+        if total < MIN_PAIR_COUNT {
+            continue;
+        }
+        let expected = total as f64 / 2.0;
+        statistic += (pair[0] as f64 - expected).powi(2) / expected;
+        categories += 1;
+    }
+    let degrees_of_freedom = categories.saturating_sub(1);
+    let probability = if degrees_of_freedom == 0 {
+        0.0
+    } else {
+        upper_gamma_regularized(degrees_of_freedom as f64 / 2.0, statistic / 2.0)
+    };
+    ChiSquare {
+        statistic,
+        degrees_of_freedom,
+        probability,
+    }
+}
+
+/// Q(a, x) = Γ(a, x) / Γ(a): the chi-square survival function at 2x with
+/// 2a degrees of freedom. Series below a + 1, continued fraction above
+/// (Numerical Recipes, 6.2).
+fn upper_gamma_regularized(a: f64, x: f64) -> f64 {
+    const EPS: f64 = 1e-14;
+    const MAX_ITER: usize = 10_000;
+    if x <= 0.0 {
+        return 1.0;
+    }
+    let log_prefix = a * x.ln() - x - ln_gamma(a);
+    if x < a + 1.0 {
+        let (mut term, mut sum, mut ap) = (1.0 / a, 1.0 / a, a);
+        for _ in 0..MAX_ITER {
+            ap += 1.0;
+            term *= x / ap;
+            sum += term;
+            if term.abs() < sum.abs() * EPS {
+                break;
+            }
+        }
+        (1.0 - sum * log_prefix.exp()).clamp(0.0, 1.0)
+    } else {
+        let tiny = 1e-300;
+        let mut b = x + 1.0 - a;
+        let mut c = 1.0 / tiny;
+        let mut d = 1.0 / b;
+        let mut h = d;
+        for i in 1..MAX_ITER {
+            let an = -(i as f64) * (i as f64 - a);
+            b += 2.0;
+            d = an * d + b;
+            if d.abs() < tiny {
+                d = tiny;
+            }
+            c = b + an / c;
+            if c.abs() < tiny {
+                c = tiny;
+            }
+            d = 1.0 / d;
+            let delta = d * c;
+            h *= delta;
+            if (delta - 1.0).abs() < EPS {
+                break;
+            }
+        }
+        (h * log_prefix.exp()).clamp(0.0, 1.0)
+    }
+}
+
+/// ln Γ(x) for x > 0, Lanczos approximation (g = 7, n = 9).
+fn ln_gamma(x: f64) -> f64 {
+    const G: f64 = 7.0;
+    const COEF: [f64; 9] = [
+        0.999_999_999_999_809_9,
+        676.520_368_121_885_1,
+        -1_259.139_216_722_402_8,
+        771.323_428_777_653_1,
+        -176.615_029_162_140_6,
+        12.507_343_278_686_905,
+        -0.138_571_095_265_720_12,
+        9.984_369_578_019_572e-6,
+        1.505_632_735_149_311_6e-7,
+    ];
+    if x < 0.5 {
+        // Reflection: Γ(x) Γ(1 - x) = π / sin(πx).
+        return (std::f64::consts::PI / (std::f64::consts::PI * x).sin()).ln() - ln_gamma(1.0 - x);
+    }
+    let x = x - 1.0;
+    let t = x + G + 0.5;
+    let series = COEF[1..]
+        .iter()
+        .enumerate()
+        .fold(COEF[0], |acc, (i, &c)| acc + c / (x + i as f64 + 1.0));
+    0.5 * (2.0 * std::f64::consts::PI).ln() + (x + 0.5) * t.ln() - t + series.ln()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lsb;
+    use crate::perm::{KeyStream, Permutation};
+    use rand::{RngExt, SeedableRng, rngs::StdRng};
+
+    fn close(a: f64, b: f64, tol: f64) -> bool {
+        (a - b).abs() < tol
+    }
+
+    #[test]
+    fn ln_gamma_known_values() {
+        assert!(close(ln_gamma(1.0), 0.0, 1e-12));
+        assert!(close(ln_gamma(5.0), 24f64.ln(), 1e-12));
+        assert!(close(
+            ln_gamma(0.5),
+            std::f64::consts::PI.sqrt().ln(),
+            1e-12
+        ));
+        assert!(close(ln_gamma(100.0), 359.134_205_369_575_4, 1e-9));
+    }
+
+    #[test]
+    fn survival_function_known_values() {
+        // Chi-square with 2 dof: Q = exp(-x/2).
+        assert!(close(
+            upper_gamma_regularized(1.0, 1.5),
+            (-1.5f64).exp(),
+            1e-12
+        ));
+        // Chi-square critical values: P(X > 3.841 | 1 dof) = 0.05,
+        // P(X > 18.307 | 10 dof) = 0.05.
+        assert!(close(
+            upper_gamma_regularized(0.5, 3.841_459 / 2.0),
+            0.05,
+            1e-6
+        ));
+        assert!(close(
+            upper_gamma_regularized(5.0, 18.307_04 / 2.0),
+            0.05,
+            1e-6
+        ));
+    }
+
+    #[test]
+    fn psnr_of_one_step_everywhere() {
+        let a = Cover {
+            width: 2,
+            height: 1,
+            rgb: vec![10; 6],
+            alpha: None,
+        };
+        let mut b = a.clone();
+        assert_eq!(psnr(&a, &b).unwrap(), f64::INFINITY);
+        b.rgb.iter_mut().for_each(|v| *v += 1);
+        assert!(close(psnr(&a, &b).unwrap(), 20.0 * 255f64.log10(), 1e-9));
+    }
+
+    /// A cover with uneven pairs, like a real photo: values lean even.
+    fn natural_cover(n: usize, rng: &mut StdRng) -> Vec<u8> {
+        (0..n)
+            .map(|_| {
+                let base = 2 * rng.random_range(20u8..110);
+                base + u8::from(rng.random_bool(0.3))
+            })
+            .collect()
+    }
+
+    /// LSB replacement: overwrite the last bit.
+    fn replace(values: &mut [u8], positions: &[usize], bits: &[bool]) {
+        for (&p, &b) in positions.iter().zip(bits) {
+            values[p] = (values[p] & !1) | u8::from(b);
+        }
+    }
+
+    /// The table in the design document: only sequential replacement is
+    /// caught in the first 10 % of the image.
+    #[test]
+    fn reproduces_the_detection_table() {
+        let mut rng = StdRng::seed_from_u64(42);
+        let n = 300_000;
+        let cover = natural_cover(n, &mut rng);
+        let n_bits = n * 15 / 100;
+        let bits: Vec<bool> = (0..n_bits).map(|_| rng.random()).collect();
+        let first = |v: &[u8]| chi_square(v[..n / 10].iter().copied()).probability;
+
+        let sequential: Vec<usize> = (0..n_bits).collect();
+        let dispersed = Permutation::new(n)
+            .take(n_bits, &mut KeyStream::new(&[1; 32]))
+            .unwrap();
+
+        let mut seq_replace = cover.clone();
+        replace(&mut seq_replace, &sequential, &bits);
+        let mut disp_replace = cover.clone();
+        replace(&mut disp_replace, &dispersed, &bits);
+        let mut disp_matching = cover.clone();
+        lsb::embed(&mut disp_matching, &dispersed, &bits, &mut rng).unwrap();
+
+        assert!(first(&cover) < 0.01, "original {}", first(&cover));
+        assert!(
+            first(&seq_replace) > 0.9,
+            "sequential {}",
+            first(&seq_replace)
+        );
+        assert!(
+            first(&disp_replace) < 0.01,
+            "dispersed {}",
+            first(&disp_replace)
+        );
+        assert!(
+            first(&disp_matching) < 0.01,
+            "matching {}",
+            first(&disp_matching)
+        );
+    }
+
+    #[test]
+    fn too_few_values_is_no_evidence() {
+        let result = chi_square([1u8, 2, 3]);
+        assert_eq!(result.degrees_of_freedom, 0);
+        assert_eq!(result.probability, 0.0);
+    }
+}
