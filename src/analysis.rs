@@ -55,6 +55,29 @@ pub fn chi_square<I: IntoIterator<Item = u8>>(values: I) -> ChiSquare {
     for v in values {
         histogram[usize::from(v)] += 1;
     }
+    chi_square_of(&histogram)
+}
+
+/// The attack run on growing prefixes of `values`: entry `k` covers the
+/// first `(k + 1) / steps` of them. Westfeld and Pfitzmann plot this to
+/// show where an embedded message ends.
+pub fn chi_square_curve(values: &[u8], steps: usize) -> Vec<f64> {
+    let steps = steps.max(1);
+    let mut histogram = [0u64; 256];
+    let mut done = 0;
+    (1..=steps)
+        .map(|k| {
+            let end = values.len() * k / steps;
+            for &v in &values[done..end] {
+                histogram[usize::from(v)] += 1;
+            }
+            done = end;
+            chi_square_of(&histogram).probability
+        })
+        .collect()
+}
+
+fn chi_square_of(histogram: &[u64; 256]) -> ChiSquare {
     let mut statistic = 0.0;
     let mut categories = 0usize;
     for pair in histogram.as_chunks::<2>().0 {
@@ -76,6 +99,47 @@ pub fn chi_square<I: IntoIterator<Item = u8>>(values: I) -> ChiSquare {
         statistic,
         degrees_of_freedom,
         probability,
+    }
+}
+
+/// How random a byte string looks, bit by bit.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BitStats {
+    /// Share of 1 bits. Random data: about 0.5.
+    pub ones: f64,
+    /// Share of bytes whose top bit is 0. ASCII text: 1.0; random: 0.5.
+    pub top_bit_zero: f64,
+    /// Shannon entropy of the bytes, in bits per byte (0 to 8).
+    pub entropy: f64,
+}
+
+pub fn bit_stats(bytes: &[u8]) -> BitStats {
+    if bytes.is_empty() {
+        return BitStats {
+            ones: 0.0,
+            top_bit_zero: 0.0,
+            entropy: 0.0,
+        };
+    }
+    let n = bytes.len() as f64;
+    let ones: u32 = bytes.iter().map(|b| b.count_ones()).sum();
+    let top_zero = bytes.iter().filter(|&&b| b < 0x80).count();
+    let mut histogram = [0u64; 256];
+    for &b in bytes {
+        histogram[usize::from(b)] += 1;
+    }
+    let entropy = histogram
+        .iter()
+        .filter(|&&c| c > 0)
+        .map(|&c| {
+            let p = c as f64 / n;
+            -p * p.log2()
+        })
+        .sum();
+    BitStats {
+        ones: f64::from(ones) / (n * 8.0),
+        top_bit_zero: top_zero as f64 / n,
+        entropy,
     }
 }
 
@@ -270,6 +334,30 @@ mod tests {
             "matching {}",
             first(&disp_matching)
         );
+    }
+
+    #[test]
+    fn curve_ends_at_the_full_attack() {
+        let mut rng = StdRng::seed_from_u64(1);
+        let values = natural_cover(10_000, &mut rng);
+        let curve = chi_square_curve(&values, 20);
+        assert_eq!(curve.len(), 20);
+        assert_eq!(
+            *curve.last().unwrap(),
+            chi_square(values.iter().copied()).probability
+        );
+    }
+
+    #[test]
+    fn text_and_ciphertext_differ_in_bits() {
+        let text = bit_stats("hola mundo, esto es texto en claro".as_bytes());
+        assert_eq!(text.top_bit_zero, 1.0);
+        let mut rng = StdRng::seed_from_u64(3);
+        let random: Vec<u8> = (0..4096).map(|_| rng.random()).collect();
+        let random = bit_stats(&random);
+        assert!((random.ones - 0.5).abs() < 0.02);
+        assert!(random.entropy > 7.9);
+        assert!(text.entropy < 5.0);
     }
 
     #[test]

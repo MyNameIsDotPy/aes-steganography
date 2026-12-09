@@ -44,6 +44,24 @@ pub const MINUS_ONE: [u8; 3] = [0, 170, 255];
 /// with a pixel whose three channels all changed (white).
 pub const OTHER: [u8; 3] = [255, 105, 180];
 
+/// Colors for single-channel change maps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DiffColors {
+    pub plus_one: [u8; 3],
+    pub minus_one: [u8; 3],
+    pub other: [u8; 3],
+}
+
+impl Default for DiffColors {
+    fn default() -> Self {
+        Self {
+            plus_one: PLUS_ONE,
+            minus_one: MINUS_ONE,
+            other: OTHER,
+        }
+    }
+}
+
 /// Counts of what changed, over all three channels.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DiffStats {
@@ -72,6 +90,17 @@ pub fn diff_map(
     stego: &Cover,
     channel: Channel,
     scale: u32,
+) -> Result<(Cover, DiffStats)> {
+    diff_map_with(original, stego, channel, scale, DiffColors::default())
+}
+
+/// [`diff_map`] with custom colors for +1, -1 and larger changes.
+pub fn diff_map_with(
+    original: &Cover,
+    stego: &Cover,
+    channel: Channel,
+    scale: u32,
+    colors: DiffColors,
 ) -> Result<(Cover, DiffStats)> {
     if (original.width, original.height) != (stego.width, stego.height) {
         return Err(Error::SizeMismatch {
@@ -116,12 +145,16 @@ pub fn diff_map(
                     out[c] = 255;
                 }
                 Some(shown) if shown == c => {
-                    out = if delta > 0 { PLUS_ONE } else { MINUS_ONE };
+                    out = if delta > 0 {
+                        colors.plus_one
+                    } else {
+                        colors.minus_one
+                    };
                 }
                 Some(_) => {}
             }
         }
-        small.extend_from_slice(if is_other { &OTHER } else { &out });
+        small.extend_from_slice(if is_other { &colors.other } else { &out });
     }
 
     let image = Cover {
@@ -140,6 +173,18 @@ pub fn diff_map(
 /// and black when it is 0. With [`Channel::All`], each channel shows its own
 /// LSB (red, green and blue at 0 or 255).
 pub fn lsb_plane(cover: &Cover, channel: Channel, scale: u32) -> Result<Cover> {
+    lsb_plane_with(cover, channel, scale, [0; 3], [255; 3])
+}
+
+/// [`lsb_plane`] drawing a single channel's 0 bits in `zero` and 1 bits in
+/// `one`. [`Channel::All`] ignores the colors.
+pub fn lsb_plane_with(
+    cover: &Cover,
+    channel: Channel,
+    scale: u32,
+    zero: [u8; 3],
+    one: [u8; 3],
+) -> Result<Cover> {
     let bit = |v: u8| if v & 1 == 1 { 255 } else { 0 };
     let rgb = cover
         .rgb
@@ -148,7 +193,8 @@ pub fn lsb_plane(cover: &Cover, channel: Channel, scale: u32) -> Result<Cover> {
         .iter()
         .flat_map(|px| match channel.index() {
             None => px.map(bit),
-            Some(c) => [bit(px[c]); 3],
+            Some(c) if px[c] & 1 == 1 => one,
+            Some(_) => zero,
         })
         .collect();
     let image = Cover {

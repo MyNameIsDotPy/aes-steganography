@@ -17,7 +17,9 @@
 //! system comes from AES.
 //!
 //! [`analysis`] and [`visualize`] measure the result: chi-square attack,
-//! PSNR, LSB plane and change maps.
+//! PSNR, LSB plane and change maps. For teaching, [`lab`] runs other
+//! hiding methods to compare against, [`sample`] draws a cover image and
+//! [`aes_rounds`] shows the AES round keys behind the permutation.
 
 pub mod aes_rounds;
 pub mod analysis;
@@ -25,8 +27,10 @@ pub mod bits;
 pub mod crypto;
 pub mod error;
 pub mod image_io;
+pub mod lab;
 pub mod lsb;
 pub mod perm;
+pub mod sample;
 pub mod stego;
 pub mod visualize;
 
