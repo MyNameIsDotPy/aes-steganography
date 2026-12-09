@@ -172,20 +172,18 @@ mod tests {
 
     #[test]
     fn classic_is_caught_where_ours_is_not() {
+        use rand::{SeedableRng, rngs::StdRng};
         let cover = sample::scene(320, 200, 2);
         let n = cover.capacity_bits() / 8 / 7;
         let data: Vec<u8> = (0..n).map(|i| (i * 31 % 251) as u8).collect();
         let first = |c: &Cover| chi_square(c.rgb[..c.rgb.len() / 10].iter().copied()).probability;
-        let classic = run(
-            Method::SequentialAes,
-            &cover,
-            b"pw",
-            &data,
-            &mut rand::rng(),
-        )
-        .unwrap();
-        let ours = run(Method::Ours, &cover, b"pw", &data, &mut rand::rng()).unwrap();
-        assert!(first(&classic.stego) > 0.9, "{}", first(&classic.stego));
-        assert!(first(&ours.stego) < 0.1, "{}", first(&ours.stego));
+        for seed in 0..5 {
+            let mut rng = StdRng::seed_from_u64(seed);
+            let classic = run(Method::SequentialAes, &cover, b"pw", &data, &mut rng).unwrap();
+            let ours = run(Method::Ours, &cover, b"pw", &data, &mut rng).unwrap();
+            // 0.5 is the threshold the server reports as detected.
+            assert!(first(&classic.stego) > 0.5, "{}", first(&classic.stego));
+            assert!(first(&ours.stego) < 0.1, "{}", first(&ours.stego));
+        }
     }
 }
