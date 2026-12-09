@@ -51,6 +51,46 @@ pub fn hide<R: CryptoRng + ?Sized>(
     data: &[u8],
     rng: &mut R,
 ) -> Result<usize> {
+    hide_traced(cover, password, data, rng).map(|trace| trace.changed)
+}
+
+/// Everything [`hide_traced`] computed along the way, to show and teach
+/// the algorithm. It holds the keys: never log it or send it anywhere for
+/// a real secret.
+pub struct Trace {
+    pub salt: [u8; SALT_LEN],
+    pub nonce: [u8; NONCE_LEN],
+    /// Key that placed the salt (from the password alone).
+    pub stage1_key: Zeroizing<[u8; crypto::KEY_LEN]>,
+    pub keys: crypto::Keys,
+    /// Version and length before masking.
+    pub header: [u8; HDR_LEN],
+    /// What was written: header XOR k_hdr.
+    pub masked_header: [u8; HDR_LEN],
+    /// Ciphertext followed by the 16-byte tag.
+    pub sealed: Vec<u8>,
+    /// Positions of the salt bits, in order.
+    pub stage1: Vec<usize>,
+    /// Positions of header, nonce, ciphertext and tag bits, in order.
+    pub stage2: Vec<usize>,
+    /// Color values that changed.
+    pub changed: usize,
+}
+
+impl Trace {
+    /// Bits written in total (both stages).
+    pub fn used_bits(&self) -> usize {
+        self.stage1.len() + self.stage2.len()
+    }
+}
+
+/// [`hide`], returning every intermediate value.
+pub fn hide_traced<R: CryptoRng + ?Sized>(
+    cover: &mut Cover,
+    password: &[u8],
+    data: &[u8],
+    rng: &mut R,
+) -> Result<Trace> {
     let capacity_bits = cover.capacity_bits();
     let needed_bits = (OVERHEAD + data.len()) * 8;
     let Some(len) = u32::try_from(data.len())
@@ -69,11 +109,9 @@ pub fn hide<R: CryptoRng + ?Sized>(
     rng.fill_bytes(&mut salt);
     rng.fill_bytes(&mut nonce);
 
+    let stage1_key = crypto::stage1_key(password)?;
     let mut perm = Permutation::new(capacity_bits);
-    let stage1 = perm.take(
-        SALT_LEN * 8,
-        &mut KeyStream::new(&*crypto::stage1_key(password)?),
-    )?;
+    let stage1 = perm.take(SALT_LEN * 8, &mut KeyStream::new(&stage1_key))?;
 
     // 3. Keys; 4. encrypt with the version as AAD; 5. masked header.
     let keys = crypto::derive_keys(password, &salt)?;
@@ -81,10 +119,11 @@ pub fn hide<R: CryptoRng + ?Sized>(
     let mut header = [0u8; HDR_LEN];
     header[0] = VERSION;
     header[1..].copy_from_slice(&len.to_be_bytes());
-    mask(&mut header, &keys.hdr);
+    let mut masked_header = header;
+    mask(&mut masked_header, &keys.hdr);
 
     let mut payload = Vec::with_capacity(HDR_LEN + NONCE_LEN + sealed.len());
-    payload.extend_from_slice(&header);
+    payload.extend_from_slice(&masked_header);
     payload.extend_from_slice(&nonce);
     payload.extend_from_slice(&sealed);
 
@@ -92,7 +131,18 @@ pub fn hide<R: CryptoRng + ?Sized>(
     let stage2 = perm.take(payload.len() * 8, &mut KeyStream::new(&keys.perm))?;
     let changed = lsb::embed(&mut cover.rgb, &stage1, &to_bits(&salt), rng)?
         + lsb::embed(&mut cover.rgb, &stage2, &to_bits(&payload), rng)?;
-    Ok(changed)
+    Ok(Trace {
+        salt,
+        nonce,
+        stage1_key,
+        keys,
+        header,
+        masked_header,
+        sealed,
+        stage1,
+        stage2,
+        changed,
+    })
 }
 
 /// Reads back and decrypts the data hidden by [`hide`].
@@ -258,6 +308,23 @@ mod tests {
         let n = c.rgb.len();
         assert!(changed.iter().any(|&i| i < n / 10));
         assert!(changed.iter().any(|&i| i > n * 9 / 10));
+    }
+
+    #[test]
+    fn trace_matches_what_reveal_reads() {
+        let original = cover(2000, 4);
+        let mut c = original.clone();
+        let t = hide_traced(&mut c, b"pw", b"traza", &mut rand::rng()).unwrap();
+        assert_eq!(t.used_bits(), (OVERHEAD + 5) * 8);
+        assert_eq!(t.header, [VERSION, 0, 0, 0, 5]);
+        assert_eq!(t.sealed.len(), 5 + TAG_LEN);
+        // The salt is where the trace says it is.
+        assert_eq!(read(&c, &t.stage1).unwrap(), t.salt);
+        // Every changed value is one the trace used.
+        let used: std::collections::HashSet<_> = t.stage1.iter().chain(&t.stage2).collect();
+        let changed = (0..c.rgb.len()).filter(|&i| c.rgb[i] != original.rgb[i]);
+        assert!(changed.clone().all(|i| used.contains(&i)));
+        assert_eq!(changed.count(), t.changed);
     }
 
     #[test]

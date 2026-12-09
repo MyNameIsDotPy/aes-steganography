@@ -43,6 +43,23 @@ pub fn embed<R: Rng + ?Sized>(
     Ok(changed)
 }
 
+/// Plain LSB replacement: overwrites the last bit of `values[positions[i]]`
+/// with `bits[i]`. Returns how many values changed.
+///
+/// Not used to hide data: even values can only go up and odd values only
+/// down, which the chi-square attack detects. It is here to compare
+/// against [`embed`].
+pub fn replace(values: &mut [u8], positions: &[usize], bits: &[bool]) -> Result<usize> {
+    check_positions(values.len(), positions, bits.len())?;
+    let mut changed = 0;
+    for (&pos, &bit) in positions.iter().zip(bits) {
+        let new = (values[pos] & !1) | u8::from(bit);
+        changed += usize::from(new != values[pos]);
+        values[pos] = new;
+    }
+    Ok(changed)
+}
+
 /// Reads the least significant bit of `values[positions[i]]` for the first
 /// `n_bits` positions.
 pub fn extract(values: &[u8], positions: &[usize], n_bits: usize) -> Result<Vec<bool>> {
@@ -118,6 +135,14 @@ mod tests {
         let changed = embed(&mut values, &sequential(n), &bits, &mut rng).unwrap();
         let ratio = changed as f64 / n as f64;
         assert!((0.48..0.52).contains(&ratio), "ratio {ratio}");
+    }
+
+    #[test]
+    fn replacement_moves_pairs_one_way() {
+        let mut values = [100u8, 101, 100, 101];
+        let changed = replace(&mut values, &[0, 1, 2, 3], &[true, false, false, true]).unwrap();
+        assert_eq!(values, [101, 100, 100, 101]);
+        assert_eq!(changed, 2);
     }
 
     proptest! {

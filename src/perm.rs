@@ -83,6 +83,9 @@ impl Drop for KeyStream {
     }
 }
 
+/// One Fisher-Yates step: cell `i` swapped with cell `j >= i`.
+pub type Swap = (usize, usize);
+
 /// A partial Fisher-Yates shuffle of `0..len`, advanced on demand.
 ///
 /// Positions handed out by [`take`](Self::take) are never handed out again,
@@ -116,6 +119,27 @@ impl Permutation {
     /// Fixes the next `n` positions with random numbers from `stream` and
     /// returns them, in the order the bits go.
     pub fn take(&mut self, n: usize, stream: &mut KeyStream) -> Result<Vec<usize>> {
+        self.advance(n, stream, None)
+    }
+
+    /// Like [`take`](Self::take), and also returns every swap `(i, j)` the
+    /// shuffle made, to show the algorithm step by step.
+    pub fn take_traced(
+        &mut self,
+        n: usize,
+        stream: &mut KeyStream,
+    ) -> Result<(Vec<usize>, Vec<Swap>)> {
+        let mut swaps = Vec::with_capacity(n);
+        let positions = self.advance(n, stream, Some(&mut swaps))?;
+        Ok((positions, swaps))
+    }
+
+    fn advance(
+        &mut self,
+        n: usize,
+        stream: &mut KeyStream,
+        mut swaps: Option<&mut Vec<Swap>>,
+    ) -> Result<Vec<usize>> {
         if n > self.remaining() {
             return Err(Error::NotEnoughPositions {
                 positions: self.remaining(),
@@ -126,6 +150,9 @@ impl Permutation {
         let mut out = Vec::with_capacity(n);
         for i in start..start + n {
             let j = i + stream.below((self.len - i) as u64) as usize;
+            if let Some(swaps) = swaps.as_deref_mut() {
+                swaps.push((i, j));
+            }
             // Swap cells i and j. Cell i is fixed from now on, so only
             // cell j needs to remember what it holds.
             let at_i = self.moved.remove(&i).unwrap_or(i);
@@ -204,6 +231,19 @@ mod tests {
         assert_eq!(first, a);
         a.extend(rest);
         assert_eq!(a, full);
+    }
+
+    #[test]
+    fn traced_swaps_replay_the_shuffle() {
+        let (positions, swaps) = Permutation::new(6)
+            .take_traced(3, &mut KeyStream::new(&[7; 32]))
+            .unwrap();
+        let mut cells: Vec<usize> = (0..6).collect();
+        for &(i, j) in &swaps {
+            assert!(j >= i);
+            cells.swap(i, j);
+        }
+        assert_eq!(&cells[..3], &positions[..]);
     }
 
     #[test]
