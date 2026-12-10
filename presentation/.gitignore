@@ -1,0 +1,4 @@
+# Las fotos (y el HTML compilado, que las lleva incrustadas) no se publican.
+src/img/
+*.html
+!src/deck.html
