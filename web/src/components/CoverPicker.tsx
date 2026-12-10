@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { sampleUrl, type CoverSource } from "../lib/api";
-import { imageToPngBase64 } from "../lib/files";
+import { MAX_SIDE, imageToPngBase64 } from "../lib/files";
 import { bytes } from "../lib/format";
 import { Button, Note, Segmented } from "./ui";
 
@@ -55,13 +55,23 @@ export function CoverPicker({ value, onChange, compact }: { value: Cover; onChan
     setBusy(true);
     setError(null);
     try {
-      const png = await imageToPngBase64(file);
+      const image = await imageToPngBase64(file);
       if (objectUrl.current) URL.revokeObjectURL(objectUrl.current);
-      objectUrl.current = URL.createObjectURL(file);
+      objectUrl.current = null;
+      const notes = [`${file.name} · ${bytes(file.size)}`];
+      if (image.original) {
+        notes.push(
+          `reducida de ${image.original.width} × ${image.original.height} a ${image.width} × ${image.height}`,
+        );
+      }
+      if (file.type !== "image/png" || image.original) notes.push("convertida a PNG");
       onChange({
-        source: { png },
-        preview: objectUrl.current,
-        label: `${file.name} · ${bytes(file.size)}${file.type === "image/png" ? "" : " · convertida a PNG"}`,
+        source: { png: image.png },
+        // Show exactly what the server gets: the shrunk PNG when it was shrunk.
+        preview: image.original
+          ? `data:image/png;base64,${image.png}`
+          : (objectUrl.current = URL.createObjectURL(file)),
+        label: notes.join(" · "),
       });
     } catch {
       setError("No se pudo leer esa imagen.");
@@ -120,7 +130,7 @@ export function CoverPicker({ value, onChange, compact }: { value: Cover; onChan
           }}
         >
           <span className="dropzone-title">{busy ? "Leyendo…" : "Arrastra una imagen o haz clic"}</span>
-          <span className="small faint">PNG, JPEG o WebP · hasta 2048 px por lado</span>
+          <span className="small faint">PNG, JPEG o WebP · las grandes se reducen a {MAX_SIDE} px por lado</span>
           <input
             ref={input}
             type="file"
