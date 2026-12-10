@@ -1,0 +1,996 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Esteganografía con AES · Criptografía · Proyecto final</title>
+<style>
+/* ===================================================================
+   Paleta: tres colores marinos. Todo lo demás son sus opacidades.
+   Movimiento: curvas de resorte (Apple) y los principios de Pixar:
+   anticipación, squash & stretch, follow-through, arcos, staging,
+   acción secundaria y timing escalonado.
+   =================================================================== */
+:root {
+  --navy: #0b2236;
+  --ocean: #2e6e8e;
+  --pearl: #f2efe8;
+  --ink-2: color-mix(in srgb, var(--navy) 66%, transparent);
+  --ink-3: color-mix(in srgb, var(--navy) 42%, transparent);
+  --line: color-mix(in srgb, var(--navy) 14%, transparent);
+  --pearl-2: color-mix(in srgb, var(--pearl) 72%, transparent);
+  --pearl-3: color-mix(in srgb, var(--pearl) 44%, transparent);
+  --serif: ui-serif, "New York", "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+  --sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Helvetica Neue", Inter, system-ui, sans-serif;
+  --mono: "SF Mono", ui-monospace, "JetBrains Mono", Menlo, monospace;
+  --spring: cubic-bezier(0.34, 1.56, 0.64, 1);      /* overshoot: follow-through */
+  --smooth: cubic-bezier(0.22, 1, 0.36, 1);         /* slow-out */
+  --ease: cubic-bezier(0.65, 0, 0.35, 1);           /* slow-in, slow-out */
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--navy); overflow: hidden; }
+body { font-family: var(--sans); color: var(--navy); -webkit-font-smoothing: antialiased; letter-spacing: -0.015em; }
+
+/* Escenario 1600×900 escalado a la ventana. */
+.viewport { position: fixed; inset: 0; display: grid; place-items: center; }
+.stage { position: relative; width: 1600px; height: 900px; transform-origin: center; flex: none; }
+
+.slide {
+  position: absolute; inset: 0; overflow: hidden; background: var(--pearl);
+  opacity: 0; visibility: hidden; pointer-events: none;
+  transform: scale(1.04); filter: blur(10px);
+  transition: opacity .7s var(--smooth), transform 1s var(--smooth), filter .7s var(--smooth), visibility 0s .7s;
+}
+.slide.is-active { opacity: 1; visibility: visible; pointer-events: auto; transform: none; filter: none; transition: opacity .7s var(--smooth), transform 1s var(--smooth), filter .7s var(--smooth); z-index: 2; }
+.slide.is-leaving { transform: scale(.96); }
+.slide.dark { background: var(--navy); color: var(--pearl); }
+.slide.ocean { background: var(--ocean); color: var(--pearl); }
+
+/* Entradas: cada .a espera su --d (staging + overlapping action). */
+.a { opacity: 0; }
+.is-active .a { animation: rise 1s var(--spring) both; animation-delay: var(--d, 0ms); }
+.is-active .a.fade { animation-name: fade; animation-timing-function: var(--smooth); }
+.is-active .a.pop { animation: pop .9s var(--spring) both; animation-delay: var(--d, 0ms); }
+.is-active .a.left { animation-name: from-left; }
+.is-active .a.right { animation-name: from-right; }
+.is-active .a.blur { animation: unblur 1.2s var(--smooth) both; animation-delay: var(--d, 0ms); }
+.is-active .a.wind { animation: windup 1.1s var(--spring) both; animation-delay: var(--d, 0ms); }
+@keyframes rise { from { opacity: 0; transform: translateY(46px) scale(.97); } to { opacity: 1; transform: none; } }
+@keyframes fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes from-left { from { opacity: 0; transform: translateX(-80px) rotate(-2deg); } to { opacity: 1; transform: none; } }
+@keyframes from-right { from { opacity: 0; transform: translateX(80px) rotate(2deg); } to { opacity: 1; transform: none; } }
+@keyframes unblur { from { opacity: 0; filter: blur(18px); transform: scale(1.06); } to { opacity: 1; filter: none; transform: none; } }
+/* Squash & stretch al aparecer. */
+@keyframes pop {
+  0% { opacity: 0; transform: scale(.3, .3); }
+  45% { opacity: 1; transform: scale(1.12, .9); }
+  65% { transform: scale(.94, 1.06); }
+  82% { transform: scale(1.03, .98); }
+  100% { opacity: 1; transform: none; }
+}
+/* Anticipación: retrocede un poco antes de salir disparado. */
+@keyframes windup {
+  0% { opacity: 0; transform: translateY(30px) scale(.9); }
+  30% { opacity: 1; transform: translateY(40px) scale(.86, .92); }
+  70% { transform: translateY(-8px) scale(1.04, .98); }
+  100% { opacity: 1; transform: none; }
+}
+
+/* Tipografía */
+.eyebrow { font: 600 15px/1 var(--sans); letter-spacing: .22em; text-transform: uppercase; color: var(--ocean); }
+.dark .eyebrow, .ocean .eyebrow { color: var(--pearl-2); }
+h1, h2, h3 { margin: 0; font-family: var(--serif); font-weight: 500; letter-spacing: -0.025em; line-height: 1.02; }
+h1 { font-size: 120px; }
+h2 { font-size: 76px; }
+h3 { font-size: 34px; line-height: 1.15; }
+p { margin: 0; }
+.lead { font-size: 28px; line-height: 1.4; color: var(--ink-2); max-width: 760px; letter-spacing: -0.01em; }
+.dark .lead, .ocean .lead { color: var(--pearl-2); }
+.quote { font-family: var(--serif); font-style: italic; font-size: 44px; line-height: 1.2; letter-spacing: -0.02em; }
+.small { font-size: 18px; color: var(--ink-2); line-height: 1.45; }
+.dark .small { color: var(--pearl-2); }
+.mono { font-family: var(--mono); letter-spacing: 0; }
+.hair { height: 1px; background: currentColor; opacity: .18; }
+
+.pad { position: absolute; inset: 0; padding: 96px 112px; }
+.photo { position: absolute; inset: 0; background-size: cover; background-position: center; }
+.kenburns { animation: kenburns 24s var(--ease) infinite alternate; }
+@keyframes kenburns { from { transform: scale(1.04); } to { transform: scale(1.16) translate(-2%, -1%); } }
+.veil-l { position: absolute; inset: 0; background: linear-gradient(90deg, var(--navy) 28%, color-mix(in srgb, var(--navy) 82%, transparent) 55%, color-mix(in srgb, var(--navy) 30%, transparent) 80%, transparent); }
+.veil-b { position: absolute; inset: 0; background: linear-gradient(0deg, var(--navy) 6%, color-mix(in srgb, var(--navy) 55%, transparent) 46%, transparent 80%); }
+.frame { border-radius: 28px; overflow: hidden; box-shadow: 0 40px 80px -40px color-mix(in srgb, var(--navy) 70%, transparent), 0 0 0 1px var(--line); }
+.frame img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.chip { display: inline-flex; align-items: center; gap: 10px; padding: 10px 18px; border-radius: 999px; border: 1px solid var(--line); font-size: 18px; background: color-mix(in srgb, var(--pearl) 70%, white); }
+.dark .chip, .ocean .chip { border-color: color-mix(in srgb, var(--pearl) 22%, transparent); background: color-mix(in srgb, var(--pearl) 7%, transparent); color: var(--pearl); }
+.dot { width: 10px; height: 10px; border-radius: 50%; background: var(--ocean); flex: none; }
+
+/* ---------- Tooltips (ⓘ): detalle para quien quiera profundizar ---------- */
+.tip { position: relative; cursor: help; text-decoration: underline dotted color-mix(in srgb, currentColor 50%, transparent); text-underline-offset: 6px; text-decoration-thickness: 2px; outline: none; }
+.tip::after {
+  content: "i"; display: inline-grid; place-items: center; width: 22px; height: 22px; margin-left: 8px; vertical-align: 4px;
+  border-radius: 50%; font: italic 600 14px/1 var(--serif); color: var(--pearl); background: var(--ocean);
+  animation: breathe 2.6s var(--ease) infinite;
+}
+.dark .tip::after, .ocean .tip::after { background: var(--pearl); color: var(--navy); }
+.tip.bare { text-decoration: none; }
+@keyframes breathe { 50% { box-shadow: 0 0 0 7px color-mix(in srgb, var(--ocean) 0%, transparent); transform: scale(1.08); } 0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--ocean) 45%, transparent); } }
+#tooltip {
+  position: fixed; z-index: 100; max-width: 380px; padding: 16px 20px; border-radius: 18px;
+  font: 400 15px/1.5 var(--sans); letter-spacing: -0.005em; color: var(--pearl);
+  background: color-mix(in srgb, var(--navy) 92%, transparent); backdrop-filter: blur(14px);
+  box-shadow: 0 24px 50px -20px rgba(0,0,0,.55), 0 0 0 1px color-mix(in srgb, var(--pearl) 14%, transparent);
+  opacity: 0; transform: translateY(8px) scale(.94); transform-origin: var(--ox, 50%) 100%; pointer-events: none;
+  transition: opacity .22s var(--smooth), transform .45s var(--spring);
+}
+#tooltip.on { opacity: 1; transform: none; }
+#tooltip b { color: color-mix(in srgb, var(--pearl) 100%, transparent); font-weight: 600; }
+#tooltip .tt-k { display: block; font: 600 11px/1 var(--sans); letter-spacing: .16em; text-transform: uppercase; color: var(--pearl-3); margin-bottom: 8px; }
+
+/* ---------- Interfaz del deck ---------- */
+.hud { position: fixed; z-index: 50; left: 0; right: 0; bottom: 0; height: 3px; background: color-mix(in srgb, var(--pearl) 10%, transparent); }
+.hud i { display: block; height: 100%; width: 0; background: var(--ocean); transition: width .8s var(--smooth); }
+.nav { position: fixed; z-index: 50; right: 22px; bottom: 18px; display: flex; gap: 8px; align-items: center; font: 500 13px var(--mono); color: var(--pearl-2); }
+.nav button { width: 40px; height: 40px; border: 0; border-radius: 50%; cursor: pointer; color: var(--pearl); background: color-mix(in srgb, var(--navy) 55%, transparent); backdrop-filter: blur(10px); font-size: 17px; transition: transform .3s var(--spring), background .2s; }
+.nav button:hover { transform: scale(1.1); background: var(--ocean); }
+.nav button:active { transform: scale(.9); }
+.nav .count { padding: 8px 12px; border-radius: 999px; background: color-mix(in srgb, var(--navy) 55%, transparent); backdrop-filter: blur(10px); }
+.hint { position: fixed; z-index: 60; left: 50%; bottom: 28px; transform: translate(-50%, 20px); padding: 12px 22px; border-radius: 999px; font-size: 14px; color: var(--pearl); background: color-mix(in srgb, var(--navy) 80%, transparent); backdrop-filter: blur(12px); opacity: 0; transition: opacity .5s, transform .6s var(--spring); pointer-events: none; }
+.hint.on { opacity: 1; transform: translate(-50%, 0); }
+.hint kbd { font: 600 12px var(--mono); padding: 2px 7px; border-radius: 6px; background: color-mix(in srgb, var(--pearl) 16%, transparent); }
+.slide-num { position: absolute; left: 112px; bottom: 44px; font: 500 14px var(--mono); letter-spacing: .1em; color: var(--ink-3); z-index: 3; }
+.dark .slide-num, .ocean .slide-num { color: var(--pearl-3); }
+
+/* ================================ 01 · Portada ================================ */
+.s1 .photo { opacity: .95; }
+.s1 h1 { font-size: 132px; color: var(--pearl); max-width: 980px; }
+.s1 h1 .w { display: inline-block; opacity: 0; }
+.s1.is-active h1 .w { animation: word 1.2s var(--spring) both; animation-delay: calc(250ms + var(--i) * 110ms); }
+@keyframes word { from { opacity: 0; transform: translateY(70px) rotate(4deg); filter: blur(8px); } to { opacity: 1; transform: none; filter: none; } }
+.s1 .meta { position: absolute; left: 112px; bottom: 96px; right: 112px; display: flex; justify-content: space-between; align-items: end; gap: 40px; color: var(--pearl); }
+.s1 .team { display: grid; gap: 6px; font-size: 21px; }
+.s1 .team span { color: var(--pearl-2); }
+.s1 .date { text-align: right; font-size: 19px; color: var(--pearl-2); line-height: 1.6; }
+.bits-rain { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+.bits-rain span { position: absolute; top: -40px; font: 500 15px var(--mono); color: var(--pearl); opacity: 0; animation: fall linear infinite; }
+@keyframes fall { 0% { opacity: 0; transform: translateY(0); } 15% { opacity: .5; } 85% { opacity: .25; } 100% { opacity: 0; transform: translateY(980px); } }
+
+/* ================================ 02 · Capas ================================ */
+.s2 .grid { position: absolute; inset: 0; display: grid; grid-template-columns: 1fr 1fr; align-items: center; padding: 0 112px; gap: 80px; }
+.s2 .frame { height: 440px; transform: rotate(-2deg); }
+.s2 .quote { margin-top: 32px; max-width: 620px; }
+.onion { position: relative; width: 640px; height: 640px; justify-self: center; }
+.ring { position: absolute; left: 50%; top: 50%; border-radius: 50%; transform: translate(-50%, -50%) scale(0); display: grid; place-items: start center; padding-top: 22px; }
+.ring b { font: 600 15px var(--sans); letter-spacing: .14em; text-transform: uppercase; }
+.ring em { display: block; font: italic 400 24px var(--serif); margin-top: 6px; letter-spacing: -0.01em; text-align: center; }
+.r1 { width: 640px; height: 640px; background: color-mix(in srgb, var(--ocean) 14%, var(--pearl)); border: 1px solid var(--line); color: var(--navy); }
+.r2 { width: 450px; height: 450px; background: var(--ocean); color: var(--pearl); }
+.r3 { width: 260px; height: 260px; background: var(--navy); color: var(--pearl); place-items: center; padding: 0; }
+.s2.is-active .ring { animation: ring-pop 1.1s var(--spring) both; }
+.s2.is-active .r1 { animation-delay: .5s; } .s2.is-active .r2 { animation-delay: .75s; } .s2.is-active .r3 { animation-delay: 1s; }
+@keyframes ring-pop { 0% { transform: translate(-50%, -50%) scale(0); } 55% { transform: translate(-50%, -50%) scale(1.08, .94); } 75% { transform: translate(-50%, -50%) scale(.97, 1.03); } 100% { transform: translate(-50%, -50%) scale(1); } }
+.s2.is-active .r3 { animation: ring-pop 1.1s var(--spring) 1s both, heartbeat 3.2s var(--ease) 2.4s infinite; }
+@keyframes heartbeat { 0%, 100% { transform: translate(-50%, -50%) scale(1); } 8% { transform: translate(-50%, -50%) scale(1.05); } 16% { transform: translate(-50%, -50%) scale(.99); } 24% { transform: translate(-50%, -50%) scale(1.03); } 34% { transform: translate(-50%, -50%) scale(1); } }
+
+/* ================================ 03 · El problema ================================ */
+.s3 .photo { left: auto; width: 46%; }
+.s3 .photo::after { content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, var(--navy), transparent 40%); }
+.s3 .pad { right: 46%; display: flex; flex-direction: column; justify-content: center; gap: 30px; }
+.cmp3 { display: grid; gap: 14px; margin-top: 14px; }
+.cmp3 .row { display: grid; grid-template-columns: 300px 1fr; align-items: center; gap: 20px; padding: 18px 24px; border-radius: 20px; background: color-mix(in srgb, var(--pearl) 6%, transparent); border: 1px solid color-mix(in srgb, var(--pearl) 12%, transparent); font-size: 22px; }
+.cmp3 .row.win { background: var(--pearl); color: var(--navy); border-color: transparent; }
+.cmp3 .row span { color: var(--pearl-2); font-size: 19px; }
+.cmp3 .row.win span { color: var(--ink-2); }
+.shout { position: absolute; right: 9%; top: 16%; font: italic 500 54px var(--serif); color: var(--pearl); transform-origin: left bottom; }
+.s3.is-active .shout { animation: shout 1.6s var(--spring) 1.1s both, wobble 2.2s var(--ease) 2.8s infinite; }
+@keyframes shout { 0% { opacity: 0; transform: scale(.2) rotate(-14deg); } 40% { opacity: 1; transform: scale(1.25, .85) rotate(4deg); } 60% { transform: scale(.92, 1.08) rotate(-3deg); } 100% { opacity: 1; transform: rotate(-4deg); } }
+@keyframes wobble { 0%, 100% { transform: rotate(-4deg); } 50% { transform: rotate(-1deg) scale(1.03); } }
+
+/* ================================ 04 · AES historia ================================ */
+.s4 .photo { opacity: .9; }
+.s4 .pad { display: flex; flex-direction: column; justify-content: space-between; }
+.timeline { position: relative; height: 260px; margin-bottom: 20px; }
+.timeline .track { position: absolute; left: 0; right: 0; top: 34px; height: 2px; background: color-mix(in srgb, var(--pearl) 22%, transparent); }
+.timeline .track i { position: absolute; inset: 0; background: var(--pearl); transform-origin: left; transform: scaleX(0); }
+.s4.is-active .timeline .track i { animation: grow 2.6s var(--ease) .6s both; }
+@keyframes grow { to { transform: scaleX(1); } }
+.ev { position: absolute; top: 0; width: 300px; color: var(--pearl); }
+.ev .knot { width: 22px; height: 22px; margin: 24px 0 26px; border-radius: 50%; background: var(--navy); border: 3px solid var(--pearl); transform: scale(0); }
+.ev.big .knot { width: 34px; height: 34px; margin-top: 18px; margin-bottom: 20px; background: var(--pearl); box-shadow: 0 0 0 10px color-mix(in srgb, var(--pearl) 18%, transparent); }
+.s4.is-active .ev .knot { animation: pop .8s var(--spring) both; animation-delay: var(--d); }
+.ev .yr { font: 500 46px var(--serif); letter-spacing: -0.02em; }
+.ev p { margin-top: 6px; font-size: 19px; color: var(--pearl-2); line-height: 1.4; }
+
+/* ================================ 05 · AES por dentro ================================ */
+.s5 .pad { display: grid; grid-template-columns: 560px 1fr; gap: 72px; align-items: center; }
+.state { display: grid; grid-template-columns: repeat(4, 96px); gap: 10px; perspective: 800px; }
+.cell { height: 96px; display: grid; place-items: center; border-radius: 18px; font: 500 30px var(--mono); background: color-mix(in srgb, var(--ocean) 12%, var(--pearl)); border: 1px solid var(--line); transition: background .35s var(--smooth), color .35s; }
+.cell.flip { animation: flip .55s var(--smooth); }
+@keyframes flip { 0% { transform: rotateX(0); } 50% { transform: rotateX(90deg); background: var(--ocean); color: var(--pearl); } 100% { transform: rotateX(0); } }
+.cell.slide { animation: shiftin .6s var(--spring); }
+@keyframes shiftin { from { transform: translateX(calc(var(--k) * 106px)); } to { transform: none; } }
+.cell.mix { animation: mix .6s var(--spring); animation-delay: calc(var(--c) * 90ms); }
+@keyframes mix { 30% { transform: scale(1.04, .9); background: var(--navy); color: var(--pearl); } 60% { transform: scale(.97, 1.05); } }
+.cell.ark { animation: ark .7s var(--smooth); animation-delay: calc((var(--c) + var(--r)) * 45ms); }
+@keyframes ark { 40% { background: var(--ocean); color: var(--pearl); transform: scale(1.06); } }
+.steps { display: flex; gap: 8px; margin: 30px 0 22px; }
+.steps span { padding: 10px 16px; border-radius: 999px; font-size: 16px; font-weight: 500; color: var(--ink-2); border: 1px solid var(--line); transition: all .4s var(--spring); }
+.steps span::after { display: none; }
+.steps span.on { background: var(--navy); color: var(--pearl); border-color: var(--navy); transform: translateY(-3px) scale(1.06); }
+.roundbar { display: grid; grid-template-columns: repeat(14, 1fr); gap: 6px; margin-top: 18px; }
+.roundbar i { height: 8px; border-radius: 4px; background: var(--line); transition: background .4s, transform .4s var(--spring); }
+.roundbar i.done { background: var(--ocean); }
+.roundbar i.now { background: var(--navy); transform: scaleY(1.8); }
+.keys15 { display: grid; grid-template-columns: repeat(15, 1fr); gap: 5px; height: 76px; align-items: end; margin-top: 24px; }
+.keys15 i { display: block; border-radius: 6px 6px 3px 3px; background: var(--ocean); height: 0; transition: height .7s var(--spring); }
+.verify { margin-top: 18px; font-size: 18px; color: var(--ocean); font-weight: 500; display: flex; gap: 10px; align-items: center; min-height: 28px; }
+
+/* ================================ 06 · Por qué importa ================================ */
+.s6 .photo { left: 50%; }
+.s6 .photo::after { content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, var(--navy), transparent 50%); }
+.s6 .pad { right: 40%; display: flex; flex-direction: column; justify-content: center; gap: 26px; }
+.bignum { font: 500 30px/1.25 var(--mono); color: var(--pearl); word-break: break-all; min-height: 120px; letter-spacing: .02em; }
+.bignum .exp { display: block; margin-top: 10px; font: 500 70px/1 var(--serif); letter-spacing: -0.02em; }
+.bars { display: grid; gap: 14px; margin-top: 6px; }
+.bar { display: grid; grid-template-columns: 220px 1fr; align-items: center; gap: 18px; font-size: 18px; color: var(--pearl-2); }
+.bar .b { height: 14px; border-radius: 8px; background: color-mix(in srgb, var(--pearl) 12%, transparent); position: relative; overflow: hidden; }
+.bar .b i { position: absolute; inset: 0 auto 0 0; background: var(--pearl); border-radius: 8px; width: 0; transition: width 2.2s var(--ease); }
+.uses { display: flex; flex-wrap: wrap; gap: 10px; }
+
+/* ================================ 07 · Cómo explotamos AES ================================ */
+.s7 .pad { display: grid; grid-template-rows: auto 1fr; gap: 10px; }
+.diagram { width: 100%; height: 600px; }
+.diagram .edge { fill: none; stroke: var(--ink-3); stroke-width: 2; stroke-dasharray: 1; stroke-dashoffset: 1; }
+.s7.is-active .diagram .edge { animation: draw 1.2s var(--ease) both; animation-delay: var(--d); }
+@keyframes draw { to { stroke-dashoffset: 0; } }
+.node rect { fill: var(--pearl); stroke: var(--line); stroke-width: 1.5; }
+.node.k rect { fill: var(--navy); stroke: none; }
+.node.aes rect { fill: var(--ocean); stroke: none; }
+.node text { font-family: var(--sans); font-size: 19px; fill: var(--navy); text-anchor: middle; dominant-baseline: middle; }
+.node.k text, .node.aes text { fill: var(--pearl); }
+.node .sub { font-size: 14px; opacity: .7; }
+.node .role { font: italic 22px var(--serif); }
+.node { opacity: 0; transform-box: fill-box; transform-origin: center; }
+.s7.is-active .node { animation: pop .9s var(--spring) both; animation-delay: var(--d); }
+.packet { fill: var(--ocean); opacity: 0; transition: opacity .4s; }
+.packet.on { opacity: 1; }
+.packet.light { fill: var(--navy); }
+
+/* ================================ 08 · Dónde (permutación) ================================ */
+.s8 .pad { display: grid; grid-template-columns: 1fr 820px; gap: 64px; align-items: center; }
+.canvas8 { position: relative; width: 820px; height: 560px; border-radius: 26px; overflow: hidden; background-size: cover; background-position: center; box-shadow: 0 40px 80px -40px color-mix(in srgb, var(--navy) 60%, transparent); }
+.canvas8 .gridlines { position: absolute; inset: 0; background-image: linear-gradient(color-mix(in srgb, var(--pearl) 10%, transparent) 1px, transparent 1px), linear-gradient(90deg, color-mix(in srgb, var(--pearl) 10%, transparent) 1px, transparent 1px); background-size: calc(820px / 30) calc(560px / 20); }
+.fly { position: absolute; width: 16px; height: 16px; margin: -8px 0 0 -8px; border-radius: 50%; background: var(--pearl); box-shadow: 0 0 0 3px var(--navy); }
+.fly.one { background: var(--ocean); }
+.fly .n { position: absolute; left: 20px; top: -12px; font: 700 18px var(--mono); color: var(--pearl); text-shadow: 0 1px 4px var(--navy); }
+.msgbits { display: flex; flex-wrap: wrap; gap: 6px; max-width: 520px; margin-top: 24px; }
+.msgbits i { width: 22px; height: 22px; border-radius: 6px; background: var(--line); font: 600 12px/22px var(--mono); text-align: center; font-style: normal; color: var(--ink-2); transition: opacity .3s, transform .4s var(--spring); }
+.msgbits i.b1 { background: var(--ocean); color: var(--pearl); }
+.msgbits i.gone { opacity: .15; transform: scale(.7); }
+.donkey { margin-top: 34px; padding: 22px 26px; border-radius: 22px; background: var(--navy); color: var(--pearl); max-width: 560px; }
+.donkey .q { font: italic 30px/1.2 var(--serif); }
+.donkey .q span { display: inline-block; }
+.s8.is-active .donkey .q span { animation: hop 1.1s var(--spring) infinite; animation-delay: calc(var(--i) * 120ms + 2s); }
+@keyframes hop { 0%, 60%, 100% { transform: none; } 20% { transform: translateY(-10px) scale(1.04, .96); } 35% { transform: translateY(2px) scale(.98, 1.03); } }
+
+/* ================================ 09 · Cómo (LSB) ================================ */
+.s9 .photo { width: 34%; }
+.s9 .photo::after { content: ""; position: absolute; inset: 0; background: linear-gradient(270deg, var(--pearl), transparent 45%); }
+.s9 .pad { left: 34%; padding-left: 60px; display: flex; flex-direction: column; justify-content: center; gap: 28px; }
+.byte { display: grid; grid-template-columns: repeat(8, 78px); gap: 8px; }
+.byte div { height: 92px; border-radius: 16px; display: grid; place-items: center; align-content: center; gap: 4px; background: color-mix(in srgb, var(--ocean) 10%, var(--pearl)); border: 1px solid var(--line); }
+.byte b { font: 600 34px var(--mono); }
+.byte small { font-size: 13px; color: var(--ink-3); }
+.byte .lsb { border: 2px solid var(--ocean); box-shadow: 0 0 0 6px color-mix(in srgb, var(--ocean) 14%, transparent); }
+.byte .lsb.tick b { animation: tick .7s var(--spring); }
+@keyframes tick { 0% { transform: none; } 30% { transform: translateY(-16px) scale(1.2, .8); } 55% { transform: translateY(4px) scale(.9, 1.12); } 100% { transform: none; } }
+.vals { display: flex; align-items: center; gap: 22px; font: 500 46px var(--serif); }
+.swatch { width: 70px; height: 70px; border-radius: 18px; }
+.px { display: grid; grid-template-columns: repeat(8, 64px); gap: 6px; }
+.px span { height: 48px; border-radius: 10px; display: grid; place-items: center; font: 500 16px var(--mono); color: var(--pearl); background: color-mix(in srgb, var(--ocean) 70%, var(--pearl)); transition: background .4s, transform .5s var(--spring); }
+.px span.ch { background: var(--navy); transform: scale(1.08); box-shadow: 0 0 0 2px var(--pearl), 0 0 0 4px var(--navy); }
+
+/* ================================ 10 · Resultados ================================ */
+.s10 .photo { opacity: .22; filter: blur(2px); }
+.s10 .pad { display: flex; flex-direction: column; justify-content: center; gap: 56px; }
+.stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 2px; border-radius: 30px; overflow: hidden; background: color-mix(in srgb, var(--pearl) 14%, transparent); }
+.stat { padding: 40px 36px 36px; background: color-mix(in srgb, var(--navy) 86%, transparent); backdrop-filter: blur(6px); }
+.stat .v { font: 500 76px/1 var(--serif); letter-spacing: -0.03em; color: var(--pearl); font-variant-numeric: tabular-nums; }
+.stat .v small { font-size: 34px; color: var(--pearl-2); }
+.stat .l { margin-top: 14px; font-size: 18px; color: var(--pearl-2); line-height: 1.4; }
+
+/* ================================ 11 · Hackerman ================================ */
+.s11 .pad { display: grid; grid-template-columns: 330px 1fr; gap: 64px; align-items: center; }
+.s11 .frame { width: 330px; height: 330px; }
+.s11.is-active .frame img { animation: glitch 4s steps(1) 2.4s infinite; }
+@keyframes glitch { 0%, 92%, 100% { transform: none; filter: none; } 93% { transform: translate(-6px, 2px) skewX(4deg); filter: contrast(1.6); } 95% { transform: translate(5px, -2px); } 97% { transform: translate(-2px, 0) skewX(-3deg); } }
+.board { position: relative; display: grid; gap: 10px; }
+.board .row { position: relative; display: grid; grid-template-columns: 300px repeat(3, 120px) 1fr; align-items: center; gap: 12px; padding: 16px 22px; border-radius: 18px; background: color-mix(in srgb, var(--pearl) 6%, transparent); font-size: 19px; overflow: hidden; }
+.board .row.head { background: none; padding-top: 0; padding-bottom: 0; font-size: 13px; letter-spacing: .14em; text-transform: uppercase; color: var(--pearl-3); }
+.board .row.ours { background: var(--pearl); color: var(--navy); }
+.board .num { font-family: var(--mono); font-size: 17px; text-align: right; color: var(--pearl-2); }
+.board .ours .num { color: var(--ink-2); }
+.board .num.hit { color: var(--pearl); font-weight: 700; }
+.stamp { justify-self: end; padding: 8px 16px; border-radius: 10px; font: 700 15px var(--sans); letter-spacing: .12em; text-transform: uppercase; border: 2px solid currentColor; opacity: 0; transform: scale(2.4) rotate(-12deg); }
+.stamp.bad { color: var(--pearl); }
+.stamp.good { color: var(--ocean); }
+.stamp.on { animation: stamp .55s var(--spring) both; }
+@keyframes stamp { 0% { opacity: 0; transform: scale(2.4) rotate(-12deg); } 60% { opacity: 1; transform: scale(.9, 1.1) rotate(-6deg); } 100% { opacity: 1; transform: rotate(-6deg); } }
+.scanline { position: absolute; left: 0; right: 0; top: 0; height: 4px; background: var(--pearl); box-shadow: 0 0 24px 6px color-mix(in srgb, var(--pearl) 50%, transparent); opacity: 0; z-index: 3; }
+.scanline.run { animation: scan 2.4s var(--ease) both; }
+@keyframes scan { 0% { opacity: 0; top: 0; } 10% { opacity: 1; } 90% { opacity: 1; } 100% { opacity: 0; top: 100%; } }
+
+/* ================================ 12 · Pantano ================================ */
+.s12 .photo { opacity: 1; }
+.s12 .pad { display: flex; flex-direction: column; justify-content: flex-end; gap: 22px; }
+.s12 .quote { font-size: 92px; font-style: normal; color: var(--pearl); }
+.s12.is-active .photo.shake { animation: shake .5s steps(2) 3; }
+@keyframes shake { 25% { transform: translate(-14px, 6px) rotate(-1deg); } 50% { transform: translate(12px, -8px) rotate(1deg); } 75% { transform: translate(-8px, 4px); } }
+.tamper { display: flex; align-items: center; gap: 20px; flex-wrap: wrap; }
+.btn { font: 600 20px var(--sans); padding: 18px 30px; border-radius: 999px; border: 0; cursor: pointer; color: var(--navy); background: var(--pearl); transition: transform .3s var(--spring); }
+.btn:hover { transform: scale(1.05); }
+.btn:active { transform: scale(.94); }
+.btn.ghost { background: color-mix(in srgb, var(--pearl) 12%, transparent); color: var(--pearl); box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--pearl) 40%, transparent); }
+.err { font: 500 24px var(--mono); color: var(--pearl); padding: 14px 22px; border-radius: 16px; background: color-mix(in srgb, var(--navy) 70%, transparent); opacity: 0; transform: translateY(10px); transition: opacity .3s, transform .5s var(--spring); }
+.err.on { opacity: 1; transform: none; }
+
+/* ================================ 13 · Producto ================================ */
+.s13 .pad { display: grid; grid-template-columns: 560px 1fr; gap: 40px; align-items: center; }
+.iso { position: relative; height: 680px; perspective: 3000px; }
+.iso-scene { position: absolute; left: 50%; top: 50%; width: 640px; height: 450px; margin: -225px 0 0 -320px; transform-style: preserve-3d; transform: rotateX(56deg) rotateZ(-38deg); }
+.iso-scene figure { position: absolute; inset: 0; margin: 0; border-radius: 14px; overflow: hidden; box-shadow: 0 30px 60px -20px color-mix(in srgb, var(--navy) 55%, transparent), 0 0 0 1px var(--line); transform: translateZ(calc(var(--i) * 12px)); transition: transform 1.3s var(--spring); transition-delay: calc(var(--i) * 90ms); }
+.iso-scene figure img { width: 100%; height: 100%; object-fit: cover; object-position: top left; display: block; }
+.s13.is-active .iso-scene figure { transform: translateZ(calc(var(--i) * 110px)); }
+.s13.is-active .iso-scene { animation: float 7s var(--ease) 1.4s infinite alternate; }
+@keyframes float { to { transform: rotateX(56deg) rotateZ(-38deg) translateZ(24px); } }
+.features { display: grid; gap: 14px; margin-top: 30px; }
+.features .f { display: flex; gap: 16px; align-items: baseline; font-size: 21px; }
+.features .f b { font: 500 30px var(--serif); min-width: 108px; color: var(--ocean); }
+
+/* ================================ 14 · CTA ================================ */
+.s14 .pad { display: flex; flex-direction: column; justify-content: center; align-items: center; text-align: center; gap: 30px; }
+.cmd { display: inline-flex; align-items: center; gap: 18px; padding: 22px 22px 22px 34px; border-radius: 26px; background: color-mix(in srgb, var(--pearl) 8%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--pearl) 18%, transparent); font: 500 34px var(--mono); color: var(--pearl); }
+.cmd .prompt { color: var(--pearl-3); }
+.cmd .btn { font-size: 17px; padding: 14px 22px; }
+.fin { font: italic 500 64px var(--serif); color: var(--pearl); }
+.fin span { display: inline-block; }
+.s14.is-active .fin span { animation: bounce-in 1s var(--spring) both; animation-delay: calc(1.4s + var(--i) * 45ms); }
+@keyframes bounce-in { 0% { opacity: 0; transform: translateY(-80px) scale(1, 1.3); } 50% { opacity: 1; transform: translateY(8px) scale(1.15, .8); } 70% { transform: translateY(-6px) scale(.95, 1.05); } 100% { opacity: 1; transform: none; } }
+.credits { display: flex; gap: 40px; font-size: 20px; color: var(--pearl-2); }
+.links { display: flex; gap: 14px; flex-wrap: wrap; justify-content: center; }
+.confetti { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+.confetti span { position: absolute; top: -30px; font: 600 18px var(--mono); color: var(--pearl); }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
+}
+</style>
+</head>
+<body>
+<div class="viewport"><div class="stage" id="stage">
+
+<!-- ======================================== 01 PORTADA -->
+<section class="slide dark s1" data-title="Portada">
+  <div class="photo kenburns" style="background-image:url(%%IMG:crypto%%)"></div>
+  <div class="veil-l"></div>
+  <div class="bits-rain" id="rain"></div>
+  <div class="pad">
+    <div class="eyebrow a" style="--d:100ms">Criptografía · Proyecto final</div>
+    <h1 style="margin-top:34px" id="title1">Esconder a plena vista</h1>
+    <p class="lead a" style="--d:1100ms;margin-top:34px;max-width:720px">Un mensaje cifrado con <span class="tip" tabindex="0" data-k="AES-256-GCM" data-tip="AES con clave de 256 bits en modo <b>Galois/Counter</b>: cifra y firma a la vez. Si un solo bit cambia, el descifrado se niega.">AES-256</span>, escondido dentro de una foto donde nadie mira.</p>
+  </div>
+  <div class="meta">
+    <div class="team a" style="--d:1400ms">
+      <span class="eyebrow" style="color:var(--pearl-3);margin-bottom:8px">Integrantes</span>
+      <div>Juan David Guarnizo</div>
+      <div>Fabian Andres Rozo Rodriguez</div>
+      <div>Angel Avendaño</div>
+    </div>
+    <div class="date a" style="--d:1600ms">10 de diciembre de 2026<br /><span class="mono" style="font-size:15px">Rust · AES-256 · Fisher-Yates · LSB</span></div>
+  </div>
+</section>
+
+<!-- ======================================== 02 CAPAS -->
+<section class="slide s2" data-title="Tiene capas">
+  <div class="grid">
+    <div>
+      <div class="frame a left" style="--d:100ms"><img src="%%IMG:shrek%%" alt="Shrek explicando algo con paciencia" /></div>
+      <p class="quote a" style="--d:400ms">«Los ogros son como cebollas… <br />¡tienen capas!»</p>
+      <p class="small a" style="--d:650ms;margin-top:18px">Nuestro sistema también. Cada capa responde una pregunta distinta.</p>
+    </div>
+    <div class="onion" aria-label="Tres capas">
+      <div class="ring r1"><div><b class="tip bare" tabindex="0" data-k="Cómo · LSB matching" data-tip="Cada bit se guarda en el <b>último bit</b> de un canal de color. Si no coincide, el valor sube o baja 1 al azar: un paso de 256, invisible.">Cómo</b><em>LSB ±1</em></div></div>
+      <div class="ring r2"><div><b class="tip bare" tabindex="0" data-k="Dónde · Permutación" data-tip="La contraseña baraja <b>todas</b> las posiciones de la imagen con Fisher-Yates. El azar lo pone AES-256-CTR. Sin la contraseña, no hay orden.">Dónde</b><em>permutación</em></div></div>
+      <div class="ring r3"><div style="text-align:center"><b class="tip bare" tabindex="0" data-k="Qué · AES-256-GCM" data-tip="El mensaje se cifra antes de tocar la imagen. Lo que se esconde parece <b>ruido puro</b>: 7,99 bits de entropía por byte.">Qué</b><em>AES-256</em></div></div>
+    </div>
+  </div>
+  <div class="slide-num">02</div>
+</section>
+
+<!-- ======================================== 03 EL PROBLEMA -->
+<section class="slide dark s3" data-title="El problema">
+  <div class="photo a blur" style="--d:0ms;background-image:url(%%IMG:shrek_wow%%)"></div>
+  <div class="shout">¡¿Un secreto?!</div>
+  <div class="pad">
+    <div class="eyebrow a" style="--d:100ms">El problema</div>
+    <h2 class="a" style="--d:200ms;max-width:640px">Cifrar no basta: <em>se nota</em>.</h2>
+    <p class="lead a" style="--d:350ms;max-width:640px">Un archivo cifrado grita «aquí hay algo». Una imagen con texto escondido en claro, si alguien la mira bien, se lee.</p>
+    <div class="cmp3">
+      <div class="row a left" style="--d:600ms">Solo cifrar <span>ilegible, pero llama la atención</span></div>
+      <div class="row a left" style="--d:750ms">Solo esconder <span>invisible, pero legible si lo encuentran</span></div>
+      <div class="row win a pop" style="--d:1000ms"><b class="tip" tabindex="0" data-k="Esteganografía + criptografía" data-tip="La <b>criptografía</b> oculta el contenido; la <b>esteganografía</b> oculta que existe. Juntas cubren los dos frentes: confidencialidad y negación plausible.">Cifrar y esconder</b> <span>invisible e ilegible</span></div>
+    </div>
+  </div>
+  <div class="slide-num">03</div>
+</section>
+
+<!-- ======================================== 04 AES · HISTORIA -->
+<section class="slide dark s4" data-title="AES · historia">
+  <div class="photo kenburns" style="background-image:url(%%IMG:monument%%)"></div>
+  <div class="veil-b"></div>
+  <div class="pad">
+    <div>
+      <div class="eyebrow a" style="--d:100ms">AES · 1 de 3 · El estándar</div>
+      <h2 class="a" style="--d:220ms;margin-top:22px;max-width:980px">El cifrado que eligió el mundo.</h2>
+    </div>
+    <div class="timeline">
+      <div class="track"><i></i></div>
+      <div class="ev a fade" style="left:0;--d:700ms"><div class="knot" style="--d:800ms"></div><div class="yr">1977</div><p><span class="tip" tabindex="0" data-k="DES" data-tip="Data Encryption Standard: el estándar de EE. UU. por dos décadas. Su clave efectiva de <b>56 bits</b> quedó corta frente al hardware de los 90.">DES</span>, clave de 56 bits</p></div>
+      <div class="ev a fade" style="left:24%;--d:1100ms"><div class="knot" style="--d:1200ms"></div><div class="yr">1998</div><p><span class="tip" tabindex="0" data-k="Deep Crack" data-tip="La máquina <b>Deep Crack</b> de la EFF rompió DES por fuerza bruta en 56 horas. Hacía falta un reemplazo.">DES cae en 56 horas</span></p></div>
+      <div class="ev a fade" style="left:48%;--d:1500ms"><div class="knot" style="--d:1600ms"></div><div class="yr">1997–2000</div><p><span class="tip" tabindex="0" data-k="Concurso del NIST" data-tip="Concurso público y abierto: 15 candidatos, tres años de criptoanálisis mundial. Finalistas: MARS, RC6, Rijndael, Serpent y Twofish.">Concurso abierto del NIST</span></p></div>
+      <div class="ev big a fade" style="left:74%;--d:1900ms"><div class="knot" style="--d:2000ms"></div><div class="yr">2001</div><p><span class="tip" tabindex="0" data-k="FIPS-197" data-tip="Gana <b>Rijndael</b>, de los belgas Joan Daemen y Vincent Rijmen. Se publica como FIPS-197: bloques de 128 bits, claves de 128, 192 o 256.">AES · FIPS-197</span></p></div>
+    </div>
+  </div>
+  <div class="slide-num">04</div>
+</section>
+
+<!-- ======================================== 05 AES · POR DENTRO -->
+<section class="slide s5" data-title="AES · por dentro">
+  <div class="pad">
+    <div>
+      <div class="eyebrow a" style="--d:100ms">AES · 2 de 3 · Por dentro</div>
+      <h2 class="a" style="--d:220ms;margin-top:22px">14 rondas de caos ordenado.</h2>
+      <p class="lead a" style="--d:380ms;margin-top:24px;font-size:24px">Un bloque de 16 bytes pasa 14 veces por cuatro pasos. Cada ronda usa su propia <span class="tip" tabindex="0" data-k="Expansión de clave" data-tip="La clave de 32 bytes se expande en <b>60 palabras = 15 llaves de ronda</b> de 16 bytes. Nuestra permutación vive de estas llaves.">llave de ronda</span>.</p>
+      <div class="steps a" style="--d:520ms" id="aesSteps">
+        <span data-s="sub" class="tip bare" tabindex="0" data-k="SubBytes" data-tip="Cada byte pasa por la <b>S-box</b>: inverso en GF(2⁸) + transformación afín. Es la parte no lineal.">SubBytes</span>
+        <span data-s="shift" class="tip bare" tabindex="0" data-k="ShiftRows" data-tip="La fila <i>r</i> rota <i>r</i> posiciones a la izquierda: mezcla columnas.">ShiftRows</span>
+        <span data-s="mix" class="tip bare" tabindex="0" data-k="MixColumns" data-tip="Cada columna se multiplica por una matriz en GF(2⁸): un byte afecta a cuatro. No se hace en la última ronda.">MixColumns</span>
+        <span data-s="ark" class="tip bare" tabindex="0" data-k="AddRoundKey" data-tip="XOR con la llave de ronda. Es el único paso que depende de la clave.">AddRoundKey</span>
+      </div>
+      <div class="small a" style="--d:600ms" id="aesRound">Ronda 0 de 14</div>
+      <div class="roundbar a" style="--d:650ms" id="aesBar"></div>
+      <div class="keys15 a" style="--d:700ms" id="keys15"></div>
+      <div class="small a" style="--d:700ms;margin-top:8px">15 llaves de ronda de una clave de 256 bits</div>
+    </div>
+    <div style="justify-self:center">
+      <div class="state a pop" style="--d:300ms" id="aesState"></div>
+      <div class="verify" id="aesVerify"></div>
+    </div>
+  </div>
+  <div class="slide-num">05</div>
+</section>
+
+<!-- ======================================== 06 AES · POR QUÉ IMPORTA -->
+<section class="slide dark s6" data-title="AES · por qué importa">
+  <div class="photo a blur" style="--d:0ms;background-image:url(%%IMG:neo%%)"></div>
+  <div class="pad">
+    <div class="eyebrow a" style="--d:100ms">AES · 3 de 3 · Por qué importa</div>
+    <h2 class="a" style="--d:220ms">Detiene la fuerza bruta.</h2>
+    <div class="bignum a fade" style="--d:400ms"><span id="keyspace"></span><span class="exp"><span class="tip" tabindex="0" data-k="Espacio de claves" data-tip="AES-256 admite 2²⁵⁶ ≈ 1,16 × 10⁷⁷ claves. Más que los átomos estimados del universo observable (~10⁸⁰ es su orden de magnitud).">2<sup>256</sup> llaves</span></span></div>
+    <div class="bars a" style="--d:700ms">
+      <div class="bar"><span>Edad del universo</span><div class="b"><i id="barU"></i></div></div>
+      <div class="bar"><span class="tip" tabindex="0" data-k="Cálculo" data-tip="2²⁵⁶ ÷ 10¹⁸ llaves por segundo ≈ <b>3,7 × 10⁵¹ años</b>: 2,7 × 10⁴¹ veces la edad del universo. Más lejos que Muy Muy Lejano.">Probarlas todas</span><div class="b"><i id="barK"></i></div></div>
+    </div>
+    <div class="uses a" style="--d:1000ms">
+      <span class="chip"><span class="dot"></span>TLS 1.3 (HTTPS)</span>
+      <span class="chip"><span class="dot"></span>Wi-Fi WPA3</span>
+      <span class="chip"><span class="dot"></span>FileVault · BitLocker</span>
+      <span class="chip tip bare" tabindex="0" data-k="AES-NI" data-tip="Los procesadores traen instrucciones dedicadas a AES: rápido y en tiempo constante, sin fugas por tiempos de caché.">AES-NI en tu CPU</span>
+    </div>
+  </div>
+  <div class="slide-num">06</div>
+</section>
+
+<!-- ======================================== 07 CÓMO EXPLOTAMOS AES -->
+<section class="slide s7" data-title="Cómo explotamos AES">
+  <div class="pad">
+    <div>
+      <div class="eyebrow a" style="--d:100ms">La propuesta</div>
+      <h2 class="a" style="--d:220ms;margin-top:18px">Una contraseña. AES, tres trabajos.</h2>
+    </div>
+    <svg class="diagram" viewBox="0 0 1376 600" aria-label="Flujo de claves">
+      <defs><path id="pA" d="M180 300 C 300 300, 300 300, 390 300" /><path id="pB" d="M610 300 C 700 300, 700 110, 800 110" /><path id="pC" d="M610 300 C 700 300, 700 300, 800 300" /><path id="pD" d="M610 300 C 700 300, 700 490, 800 490" /><path id="pB2" d="M1010 110 L 1110 110" /><path id="pC2" d="M1010 300 L 1110 300" /><path id="pD2" d="M1010 490 L 1110 490" /></defs>
+      <use href="#pA" class="edge" pathLength="1" style="--d:500ms" />
+      <use href="#pB" class="edge" pathLength="1" style="--d:1100ms" />
+      <use href="#pC" class="edge" pathLength="1" style="--d:1200ms" />
+      <use href="#pD" class="edge" pathLength="1" style="--d:1300ms" />
+      <use href="#pB2" class="edge" pathLength="1" style="--d:1900ms" />
+      <use href="#pC2" class="edge" pathLength="1" style="--d:2000ms" />
+      <use href="#pD2" class="edge" pathLength="1" style="--d:2100ms" />
+
+      <g class="node" style="--d:200ms"><rect x="0" y="255" width="180" height="90" rx="22" /><text x="90" y="290">Contraseña</text><text x="90" y="318" class="sub">la única llave</text></g>
+      <g class="node tip bare" tabindex="0" data-k="Argon2id + HKDF-SHA256" data-tip="<b>Argon2id</b> (19 MiB, 2 pasadas) hace caro cada intento de contraseña. <b>HKDF</b> separa la clave maestra en tres claves independientes: conocer una no revela las otras." style="--d:700ms"><rect x="390" y="245" width="220" height="110" rx="22" /><text x="500" y="285">Argon2id</text><text x="500" y="318" class="sub">+ HKDF-SHA256</text></g>
+
+      <g class="node k" style="--d:1500ms"><rect x="800" y="70" width="210" height="80" rx="20" /><text x="905" y="103">k_aes</text><text x="905" y="128" class="sub">32 bytes</text></g>
+      <g class="node k" style="--d:1600ms"><rect x="800" y="260" width="210" height="80" rx="20" /><text x="905" y="293">k_perm</text><text x="905" y="318" class="sub">32 bytes</text></g>
+      <g class="node k tip bare" tabindex="0" data-k="k_hdr" data-tip="5 bytes que enmascaran (XOR) la versión y la longitud. Sin la contraseña no se sabe <b>ni cuánto mide</b> el mensaje." style="--d:1700ms"><rect x="800" y="450" width="210" height="80" rx="20" /><text x="905" y="483">k_hdr</text><text x="905" y="508" class="sub">máscara del encabezado</text></g>
+
+      <g class="node aes tip bare" tabindex="0" data-k="Trabajo 1 · Qué" data-tip="AES-256-GCM cifra el mensaje y produce un <b>tag de 16 bytes</b> que firma texto y versión del formato." style="--d:2300ms"><rect x="1110" y="50" width="266" height="120" rx="24" /><text x="1243" y="92">AES-256-GCM</text><text x="1243" y="130" class="role">qué se escribe</text></g>
+      <g class="node aes tip bare" tabindex="0" data-k="Trabajo 2 · Dónde" data-tip="AES-256 en modo contador con k_perm: sus <b>15 llaves de ronda</b> generan el flujo aleatorio que baraja las posiciones con Fisher-Yates." style="--d:2450ms"><rect x="1110" y="240" width="266" height="120" rx="24" /><text x="1243" y="282">AES-256-CTR</text><text x="1243" y="320" class="role">dónde se escribe</text></g>
+      <g class="node" style="--d:2600ms"><rect x="1110" y="430" width="266" height="120" rx="24" /><text x="1243" y="472">Encabezado oculto</text><text x="1243" y="510" class="role">cuánto se escribe</text></g>
+
+      <circle r="9" class="packet"><animateMotion dur="1.6s" repeatCount="indefinite" begin="indefinite" id="m1"><mpath href="#pA" /></animateMotion></circle>
+      <circle r="8" class="packet light"><animateMotion dur="1.8s" repeatCount="indefinite" begin="indefinite" id="m2"><mpath href="#pB" /></animateMotion></circle>
+      <circle r="8" class="packet light"><animateMotion dur="1.5s" repeatCount="indefinite" begin="indefinite" id="m3"><mpath href="#pC" /></animateMotion></circle>
+      <circle r="8" class="packet light"><animateMotion dur="1.9s" repeatCount="indefinite" begin="indefinite" id="m4"><mpath href="#pD" /></animateMotion></circle>
+      <circle r="7" class="packet"><animateMotion dur="1.2s" repeatCount="indefinite" begin="indefinite" id="m5"><mpath href="#pB2" /></animateMotion></circle>
+      <circle r="7" class="packet"><animateMotion dur="1.3s" repeatCount="indefinite" begin="indefinite" id="m6"><mpath href="#pC2" /></animateMotion></circle>
+      <circle r="7" class="packet"><animateMotion dur="1.4s" repeatCount="indefinite" begin="indefinite" id="m7"><mpath href="#pD2" /></animateMotion></circle>
+    </svg>
+  </div>
+  <div class="slide-num">07</div>
+</section>
+
+<!-- ======================================== 08 DÓNDE -->
+<section class="slide s8" data-title="Dónde: la permutación">
+  <div class="pad">
+    <div>
+      <div class="eyebrow a" style="--d:100ms">Dónde se escribe</div>
+      <h2 class="a" style="--d:220ms;margin-top:18px">Ningún bit en su sitio.</h2>
+      <p class="lead a" style="--d:380ms;margin-top:22px;font-size:24px">AES-CTR baraja las posiciones con <span class="tip" tabindex="0" data-k="Fisher-Yates parcial" data-tip="En el paso <i>i</i> se elige <i>j</i> entre <i>i</i> y el final con <b>muestreo por rechazo</b> y se intercambian. Barajar, y no sortear, garantiza que ninguna posición se repita.">Fisher-Yates</span>. Esto lo está calculando tu navegador ahora mismo.</p>
+      <div class="msgbits a" style="--d:500ms" id="msgbits"></div>
+      <div class="donkey a wind" style="--d:900ms">
+        <div class="q" id="donkeyQ">—¿Ya llegamos? ¿Ya llegamos?</div>
+        <p class="small" style="color:var(--pearl-2);margin-top:10px">Quien no tiene la contraseña nunca llega: cada intento cuesta un <span class="tip" tabindex="0" data-k="Argon2id" data-tip="19 MiB de memoria y 2 pasadas por intento, a propósito. Multiplica por miles de millones de contraseñas candidatas.">Argon2id</span> y el orden cambia por completo.</p>
+      </div>
+    </div>
+    <div class="canvas8 a pop tip bare" tabindex="0" data-k="Calculado en vivo" data-tip="AES-256 implementado en esta página (verificado contra FIPS-197) en modo contador con una <b>llave de demostración</b>, más Fisher-Yates con muestreo por rechazo: el mismo algoritmo del producto, sobre 600 celdas." style="--d:300ms;background-image:url(%%IMG:monument%%)" id="canvas8"><div class="gridlines"></div></div>
+  </div>
+  <div class="slide-num">08</div>
+</section>
+
+<!-- ======================================== 09 CÓMO (LSB) -->
+<section class="slide s9" data-title="Cómo: LSB matching">
+  <div class="photo a blur" style="--d:0ms;background-image:url(%%IMG:binary%%)"></div>
+  <div class="pad">
+    <div>
+      <div class="eyebrow a" style="--d:100ms">Cómo se escribe</div>
+      <h2 class="a" style="--d:220ms;margin-top:18px">Un paso de 256.</h2>
+    </div>
+    <div class="byte a" style="--d:400ms" id="byte"></div>
+    <div class="vals a" style="--d:550ms"><span id="vFrom">182</span><span style="color:var(--ocean)">→</span><span id="vTo">183</span><span class="swatch" id="sw1"></span><span class="swatch" id="sw2"></span><span class="small tip" tabindex="0" data-k="Matching ±1" data-tip="Si el último bit ya coincide, no se toca (pasa con la mitad de los bits). Si no, <b>±1 al azar</b>. El reemplazo clásico solo sube pares y baja impares: esa asimetría es la que detecta el chi-cuadrado.">¿Ves la diferencia?</span></div>
+    <div class="a" style="--d:700ms">
+      <div class="px" id="px"></div>
+      <p class="small" style="margin-top:14px">8 × 5 píxeles reales del cielo, canal verde. Los oscuros cambiaron ±1.</p>
+    </div>
+  </div>
+  <div class="slide-num">09</div>
+</section>
+
+<!-- ======================================== 10 RESULTADOS -->
+<section class="slide dark s10" data-title="Resultados">
+  <div class="photo" style="background-image:url(%%IMG:crypto%%)"></div>
+  <div class="pad">
+    <div>
+      <div class="eyebrow a" style="--d:100ms">Resultados · 14 000 bytes en 640 × 400</div>
+      <h2 class="a" style="--d:220ms;margin-top:18px">Invisible al ojo y a la estadística.</h2>
+    </div>
+    <div class="stats">
+      <div class="stat a pop" style="--d:400ms"><div class="v" data-count="112392" data-fmt="int">0</div><div class="l">bits escritos, <span class="tip" tabindex="0" data-k="Capacidad" data-tip="1 bit por canal: 640 × 400 × 3 = 768 000 bits. El mensaje usa el <b>14,6 %</b>. Sobrecarga fija: 49 bytes.">14,6 % de la capacidad</span></div></div>
+      <div class="stat a pop" style="--d:550ms"><div class="v"><span data-count="50" data-fmt="int">0</span><small> %</small></div><div class="l">de los valores usados cambió: la otra mitad <span class="tip" tabindex="0" data-k="¿Por qué la mitad?" data-tip="Los bits cifrados son aleatorios: la mitad ya coincide con el último bit de la imagen y no hay que tocarla.">ya coincidía</span></div></div>
+      <div class="stat a pop" style="--d:700ms"><div class="v"><span data-count="59.5" data-fmt="1">0</span><small> dB</small></div><div class="l"><span class="tip" tabindex="0" data-k="PSNR" data-tip="Peak Signal-to-Noise Ratio. Sobre 40 dB se considera imperceptible. 51,1 dB contando solo los valores usados.">PSNR</span> de la imagen completa</div></div>
+      <div class="stat a pop" style="--d:850ms"><div class="v">≈ <span data-count="0" data-fmt="int">0</span></div><div class="l">probabilidad según el <span class="tip" tabindex="0" data-k="Chi-cuadrado" data-tip="Ataque de Westfeld y Pfitzmann sobre el primer 10 % de la imagen. La versión secuencial da 0,98.">ataque chi-cuadrado</span></div></div>
+    </div>
+    <p class="small a" style="--d:1100ms">Medido con nuestro servidor sobre la escena de prueba del documento de diseño. Esconder tarda ~85 ms, Argon2id incluido.</p>
+  </div>
+  <div class="slide-num">10</div>
+</section>
+
+<!-- ======================================== 11 HACKERMAN -->
+<section class="slide dark s11" data-title="Contra los detectores">
+  <div class="pad">
+    <div>
+      <div class="frame a left" style="--d:100ms"><img src="%%IMG:hackerman%%" alt="Hackerman" /></div>
+      <p class="quote a" style="--d:400ms;font-size:34px;margin-top:26px">Hackerman pasó tres detectores…</p>
+    </div>
+    <div class="board" id="board">
+      <div class="scanline" id="scan"></div>
+      <div class="row head a fade" style="--d:300ms"><span>Método</span><span class="tip bare" tabindex="0" data-k="Chi-cuadrado" data-tip="Busca pares (2k, 2k+1) igualados en el primer 10 %: delata reemplazo en orden.">χ²</span><span class="tip bare" tabindex="0" data-k="Lectura directa" data-tip="Lee los últimos bits en orden: si sale texto, hay texto. Al azar sale ~38 % imprimible.">Legible</span><span class="tip bare" tabindex="0" data-k="Análisis RS" data-tip="Fridrich, Goljan y Du: estima cuánto se escondió por reemplazo, esté donde esté. Entre paréntesis lo realmente usado: 15 %.">RS</span><span></span></div>
+      <div class="row a right" style="--d:500ms"><span>LSB clásico</span><span class="num">≈ 0</span><span class="num hit">100 %</span><span class="num hit">19,5 %</span><span class="stamp bad">Detectado</span></div>
+      <div class="row a right" style="--d:600ms"><span>AES en orden</span><span class="num hit">0,96</span><span class="num">39 %</span><span class="num hit">19,8 %</span><span class="stamp bad">Detectado</span></div>
+      <div class="row a right" style="--d:700ms"><span>Disperso, reemplazo</span><span class="num">≈ 0</span><span class="num">39 %</span><span class="num hit">15,9 %</span><span class="stamp bad">Detectado</span></div>
+      <div class="row a right" style="--d:800ms"><span class="tip" tabindex="0" data-k="Disperso sin cifrar" data-tip="Pasa los detectores, pero si alguien obtiene la clave de posiciones, el texto está <b>en claro</b>. Sin AES no hay confidencialidad.">Disperso sin cifrar</span><span class="num">≈ 0</span><span class="num">39 %</span><span class="num">0,8 %</span><span class="stamp good" style="color:var(--pearl-2)">Sin cifrar</span></div>
+      <div class="row ours a pop" style="--d:1000ms"><b>Nuestro · formato v1</b><span class="num">≈ 0</span><span class="num">39 %</span><span class="num">0,8 %</span><span class="stamp good">Nada que ver</span></div>
+    </div>
+  </div>
+  <div class="slide-num">11</div>
+</section>
+
+<!-- ======================================== 12 PANTANO -->
+<section class="slide dark s12" data-title="Integridad">
+  <div class="photo" id="swamp" style="background-image:url(%%IMG:shrek_roar%%)"></div>
+  <div class="veil-b"></div>
+  <div class="pad">
+    <div class="eyebrow a" style="--d:100ms">Integridad · el tag de GCM</div>
+    <p class="quote a wind" style="--d:250ms">«¡Sal de mi pantano!»</p>
+    <p class="lead a" style="--d:450ms">Así responde GCM a <span class="tip" tabindex="0" data-k="Tag de 128 bits" data-tip="Falsificar un tag válido sin la clave tiene probabilidad 2⁻¹²⁸ ≈ 2,9 × 10⁻³⁹. Contraseña errónea, imagen alterada o recomprimida (WhatsApp, JPEG): el mismo rechazo.">un solo bit cambiado</span>. Y nunca dice por qué.</p>
+    <div class="tamper a" style="--d:650ms">
+      <button class="btn" id="flipBtn">Invertir un bit</button>
+      <div class="err" id="err">Contraseña incorrecta o imagen alterada.</div>
+    </div>
+  </div>
+  <div class="slide-num">12</div>
+</section>
+
+<!-- ======================================== 13 PRODUCTO -->
+<section class="slide s13" data-title="El producto">
+  <div class="pad">
+    <div>
+      <div class="eyebrow a" style="--d:100ms">El producto</div>
+      <h2 class="a" style="--d:220ms;margin-top:18px">Para usarlo, y para entenderlo.</h2>
+      <div class="features">
+        <div class="f a left" style="--d:500ms"><b>CLI</b><span class="tip" tabindex="0" data-k="Línea de comandos" data-tip="<span class='mono'>hide · reveal · capacity · diff · analyze · lsb-plane</span>. En Rust, binarios para Linux, Windows y macOS.">hide, reveal, analyze…</span></div>
+        <div class="f a left" style="--d:620ms"><b>Web</b><span class="tip" tabindex="0" data-k="Cinco secciones" data-tip="Inicio, Explorar, Playground, Cómo funciona y Comparar. Cada imagen y número sale del mismo código en Rust: <b>nada simulado</b>.">cinco secciones didácticas</span></div>
+        <div class="f a left" style="--d:740ms"><b>API</b><span>servidor axum sobre la librería</span></div>
+        <div class="f a left" style="--d:860ms"><b>Docker</b><span class="tip" tabindex="0" data-k="Contenedores" data-tip="API en distroless (47 MB) y web en nginx sin privilegios: solo lectura, sin root, con healthchecks y CSP.">un comando, dos contenedores</span></div>
+        <div class="f a left" style="--d:980ms"><b>75</b><span class="tip" tabindex="0" data-k="Pruebas" data-tip="Vectores oficiales de NIST SP 800-38A y FIPS-197, posiciones doradas que fijan el formato, pruebas de propiedades y end-to-end por PNG.">pruebas automáticas</span></div>
+      </div>
+    </div>
+    <div class="iso">
+      <div class="iso-scene">
+        <figure style="--i:0"><img src="%%IMG:app_compare%%" alt="Comparar" /></figure>
+        <figure style="--i:1"><img src="%%IMG:app_explore%%" alt="Explorar" /></figure>
+        <figure style="--i:2"><img src="%%IMG:app_home%%" alt="Inicio" /></figure>
+      </div>
+    </div>
+  </div>
+  <div class="slide-num">13</div>
+</section>
+
+<!-- ======================================== 14 CTA -->
+<section class="slide ocean s14" data-title="Pruébalo">
+  <div class="confetti" id="confetti"></div>
+  <div class="pad">
+    <div class="eyebrow a" style="--d:100ms">Pruébalo</div>
+    <h2 class="a wind" style="--d:200ms;font-size:96px">Esconde tu primer secreto.</h2>
+    <div class="cmd a pop" style="--d:600ms"><span class="prompt">$</span><span id="cmdText">docker compose up --build</span><button class="btn" id="copyBtn">Copiar</button></div>
+    <div class="links a" style="--d:850ms"><span class="chip">→ localhost:8080</span><span class="chip">GitHub · PR #4</span><span class="chip tip bare" tabindex="0" data-k="Formato v1" data-tip="Sobrecarga fija de 49 bytes: salt 16 · encabezado 5 · nonce 12 · tag 16. Cualquier cambio en claves o posiciones exige subir la versión.">formato v1 · 49 B</span></div>
+    <div class="fin" id="fin">Y vivieron cifrados para siempre.</div>
+    <div class="credits a fade" style="--d:2600ms"><span>Juan David Guarnizo</span><span>Fabian Andres Rozo Rodriguez</span><span>Angel Avendaño</span></div>
+  </div>
+</section>
+
+</div></div>
+
+<div class="hud"><i id="progress"></i></div>
+<div class="nav"><button id="prev" aria-label="Anterior">←</button><span class="count" id="count">01 / 14</span><button id="next" aria-label="Siguiente">→</button></div>
+<div class="hint" id="hint"><kbd>←</kbd> <kbd>→</kbd> para avanzar · pasa el cursor por <b>ⓘ</b> para profundizar · <kbd>F</kbd> pantalla completa</div>
+<div id="tooltip" role="tooltip"></div>
+
+<script>
+"use strict";
+/* ================================================================
+   AES-256 en JavaScript (solo para las animaciones): S-box desde su
+   definición, expansión de clave y rondas. Se verifica contra el
+   vector C.3 de FIPS-197 al cargar.
+   ================================================================ */
+const AES = (() => {
+  const mul = (a, b) => { let p = 0; while (b) { if (b & 1) p ^= a; a = (a << 1) ^ (a & 0x80 ? 0x11b : 0); b >>= 1; } return p & 0xff; };
+  const SBOX = new Uint8Array(256);
+  for (let x = 0; x < 256; x++) {
+    let inv = 1; for (let k = 0; k < 254; k++) inv = mul(inv, x); if (x === 0) inv = 0;
+    const rot = (v, n) => ((v << n) | (v >> (8 - n))) & 0xff;
+    SBOX[x] = inv ^ rot(inv, 1) ^ rot(inv, 2) ^ rot(inv, 3) ^ rot(inv, 4) ^ 0x63;
+  }
+  function expand(key) {
+    const w = []; for (let i = 0; i < 8; i++) w.push(key.slice(4 * i, 4 * i + 4));
+    let rcon = 1;
+    for (let i = 8; i < 60; i++) {
+      let t = w[i - 1].slice();
+      if (i % 8 === 0) { t.push(t.shift()); t = t.map(b => SBOX[b]); t[0] ^= rcon; rcon = mul(rcon, 2); }
+      else if (i % 8 === 4) t = t.map(b => SBOX[b]);
+      w.push(w[i - 8].map((b, k) => b ^ t[k]));
+    }
+    const rk = []; for (let r = 0; r < 15; r++) rk.push([].concat(w[4 * r], w[4 * r + 1], w[4 * r + 2], w[4 * r + 3]));
+    return rk;
+  }
+  const shift = s => s.map((_, i) => { const r = i % 4, c = (i / 4) | 0; return s[r + 4 * ((c + r) % 4)]; });
+  const mix = s => { const o = new Array(16); for (let c = 0; c < 4; c++) { const a = s.slice(4 * c, 4 * c + 4); for (let r = 0; r < 4; r++) o[4 * c + r] = mul(a[r], 2) ^ mul(a[(r + 1) % 4], 3) ^ a[(r + 2) % 4] ^ a[(r + 3) % 4]; } return o; };
+  const xor = (a, b) => a.map((v, i) => v ^ b[i]);
+  /** Every intermediate state, for the round-by-round animation. */
+  function trace(key, block) {
+    const rk = expand(key); const out = [];
+    let s = xor(block, rk[0]); out.push({ round: 0, step: "ark", s });
+    for (let r = 1; r <= 14; r++) {
+      s = s.map(b => SBOX[b]); out.push({ round: r, step: "sub", s });
+      s = shift(s); out.push({ round: r, step: "shift", s });
+      if (r < 14) { s = mix(s); out.push({ round: r, step: "mix", s }); }
+      s = xor(s, rk[r]); out.push({ round: r, step: "ark", s });
+    }
+    return out;
+  }
+  const encrypt = (rk, block) => { let s = xor(block, rk[0]); for (let r = 1; r <= 14; r++) { s = shift(s.map(b => SBOX[b])); if (r < 14) s = mix(s); s = xor(s, rk[r]); } return s; };
+  return { expand, trace, encrypt };
+})();
+const hex = a => a.map(b => b.toString(16).padStart(2, "0")).join("");
+const fromHex = h => h.match(/../g).map(x => parseInt(x, 16));
+const KEY = fromHex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f");
+const PT = fromHex("00112233445566778899aabbccddeeff");
+const TRACE = AES.trace(KEY, PT);
+const FIPS_OK = hex(TRACE[TRACE.length - 1].s) === "8ea2b7ca516745bfeafc49904b496089";
+
+/** AES-256-CTR keystream + rejection sampling, as in the product's perm.rs. */
+function keyStream(key) {
+  const rk = AES.expand(key); let counter = 0n; let buf = [];
+  const block = () => { const c = new Array(16).fill(0); let v = counter++; for (let i = 15; i >= 0; i--) { c[i] = Number(v & 0xffn); v >>= 8n; } buf = buf.concat(AES.encrypt(rk, c)); };
+  const nextU64 = () => { if (buf.length < 8) block(); let v = 0n; for (const b of buf.splice(0, 8)) v = (v << 8n) | BigInt(b); return v; };
+  const MAX = (1n << 64n) - 1n;
+  return { below(bound) { const B = BigInt(bound); const excess = (MAX % B + 1n) % B; for (;;) { const x = nextU64(); if (x <= MAX - excess) return Number(x % B); } } };
+}
+function shuffle(len, n, key) {
+  const ks = keyStream(key); const cells = Array.from({ length: len }, (_, i) => i); const out = [];
+  for (let i = 0; i < n; i++) { const j = i + ks.below(len - i); [cells[i], cells[j]] = [cells[j], cells[i]]; out.push(cells[i]); }
+  return out;
+}
+
+/* ================================================================
+   Motor del deck
+   ================================================================ */
+const stage = document.getElementById("stage");
+const slides = [...document.querySelectorAll(".slide")];
+let current = -1;
+const fit = () => { const s = Math.min(innerWidth / 1600, innerHeight / 900); stage.style.transform = `scale(${s})`; };
+addEventListener("resize", fit); fit();
+addEventListener("hashchange", () => { const n = (parseInt(location.hash.slice(1)) || 1) - 1; if (n !== current) go(n); });
+
+const timers = new Map();
+const later = (i, fn, ms) => { const t = setTimeout(fn, ms); timers.get(i).push(t); return t; };
+const every = (i, fn, ms) => { const t = setInterval(fn, ms); timers.get(i).push(-t); return t; };
+function clearTimers(i) { for (const t of timers.get(i) || []) t < 0 ? clearInterval(-t) : clearTimeout(t); timers.set(i, []); }
+
+function go(n) {
+  n = Math.max(0, Math.min(slides.length - 1, n));
+  if (n === current) return;
+  const prev = current;
+  if (prev >= 0) {
+    const old = slides[prev];
+    old.classList.remove("is-active"); old.classList.add("is-leaving");
+    setTimeout(() => old.classList.remove("is-leaving"), 800);
+    clearTimers(prev); (leave[prev] || (() => {}))();
+  }
+  current = n; timers.set(n, []);
+  const el = slides[n];
+  // Restart CSS animations on re-entry.
+  el.querySelectorAll(".a, .node, .edge").forEach(x => { x.style.animation = "none"; x.offsetWidth; x.style.animation = ""; });
+  el.classList.add("is-active");
+  (enter[n] || (() => {}))(el, n);
+  document.getElementById("progress").style.width = `${((n + 1) / slides.length) * 100}%`;
+  document.getElementById("count").textContent = `${String(n + 1).padStart(2, "0")} / ${slides.length}`;
+  history.replaceState(null, "", `#${n + 1}`);
+  hideTip();
+}
+
+addEventListener("keydown", e => {
+  if (["ArrowRight", "PageDown", " ", "Enter"].includes(e.key) && !(e.target instanceof HTMLButtonElement && e.key !== " ")) { e.preventDefault(); go(current + 1); }
+  else if (["ArrowLeft", "PageUp", "Backspace"].includes(e.key)) { e.preventDefault(); go(current - 1); }
+  else if (e.key === "Home") go(0);
+  else if (e.key === "End") go(slides.length - 1);
+  else if (e.key.toLowerCase() === "f") document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen?.();
+});
+document.getElementById("next").onclick = () => go(current + 1);
+document.getElementById("prev").onclick = () => go(current - 1);
+let tx = null;
+addEventListener("touchstart", e => tx = e.touches[0].clientX, { passive: true });
+addEventListener("touchend", e => { if (tx === null) return; const d = e.changedTouches[0].clientX - tx; if (Math.abs(d) > 50) go(current + (d < 0 ? 1 : -1)); tx = null; });
+
+/* ---------- Tooltips ---------- */
+const tooltip = document.getElementById("tooltip");
+function showTip(el) {
+  tooltip.innerHTML = (el.dataset.k ? `<span class="tt-k">${el.dataset.k}</span>` : "") + el.dataset.tip;
+  tooltip.classList.add("on");
+  const r = el.getBoundingClientRect(); const t = tooltip.getBoundingClientRect();
+  let x = r.left + r.width / 2 - t.width / 2; x = Math.max(12, Math.min(innerWidth - t.width - 12, x));
+  let y = r.top - t.height - 14; if (y < 12) y = r.bottom + 14;
+  tooltip.style.left = `${x}px`; tooltip.style.top = `${y}px`;
+  tooltip.style.setProperty("--ox", `${r.left + r.width / 2 - x}px`);
+}
+function hideTip() { tooltip.classList.remove("on"); }
+document.querySelectorAll("[data-tip]").forEach(el => {
+  el.addEventListener("mouseenter", () => showTip(el)); el.addEventListener("mouseleave", hideTip);
+  el.addEventListener("focus", () => showTip(el)); el.addEventListener("blur", hideTip);
+  el.addEventListener("click", e => { e.stopPropagation(); tooltip.classList.contains("on") ? hideTip() : showTip(el); });
+});
+
+/* ================================================================
+   Coreografía por diapositiva
+   ================================================================ */
+const enter = [], leave = [];
+
+// 01 · título palabra por palabra + lluvia de bits (acción secundaria)
+(() => {
+  const h = document.getElementById("title1");
+  h.innerHTML = h.textContent.split(" ").map((w, i) => `<span class="w" style="--i:${i}">${w}</span>`).join(" ");
+  const rain = document.getElementById("rain");
+  for (let i = 0; i < 46; i++) {
+    const s = document.createElement("span");
+    s.textContent = Math.random() < .5 ? "0" : "1";
+    s.style.left = `${Math.random() * 100}%`;
+    s.style.animationDuration = `${7 + Math.random() * 9}s`;
+    s.style.animationDelay = `${-Math.random() * 14}s`;
+    s.style.fontSize = `${12 + Math.random() * 10}px`;
+    rain.appendChild(s);
+  }
+})();
+enter[0] = () => {};
+
+// 05 · AES ronda por ronda
+(() => {
+  const st = document.getElementById("aesState");
+  for (let i = 0; i < 16; i++) { const c = document.createElement("div"); c.className = "cell"; st.appendChild(c); }
+  const bar = document.getElementById("aesBar"); for (let i = 0; i < 14; i++) bar.appendChild(document.createElement("i"));
+  const k15 = document.getElementById("keys15"); const rk = AES.expand(KEY);
+  rk.forEach(k => { const i = document.createElement("i"); i.dataset.h = 20 + (k[0] / 255) * 56; k15.appendChild(i); });
+})();
+function paintState(s, cls) {
+  const cells = document.querySelectorAll("#aesState .cell");
+  // Visual cell (row, col) shows byte r + 4c.
+  for (let k = 0; k < 16; k++) {
+    const r = (k / 4) | 0, c = k % 4, el = cells[k];
+    el.textContent = s[r + 4 * c].toString(16).padStart(2, "0");
+    el.classList.remove("flip", "slide", "mix", "ark"); void el.offsetWidth;
+    if (cls) { el.style.setProperty("--k", r); el.style.setProperty("--c", c); el.style.setProperty("--r", r); if (!(cls === "slide" && r === 0)) el.classList.add(cls); }
+  }
+}
+enter[4] = (el, i) => {
+  paintState(PT, null);
+  document.getElementById("aesVerify").textContent = "";
+  document.querySelectorAll("#keys15 i").forEach((b, k) => later(i, () => b.style.height = `${b.dataset.h}px`, 900 + k * 70));
+  let step = 0;
+  const cls = { sub: "flip", shift: "slide", mix: "mix", ark: "ark" };
+  const tick = () => {
+    const t = TRACE[step];
+    paintState(t.s, cls[t.step]);
+    document.querySelectorAll("#aesSteps span").forEach(s => s.classList.toggle("on", s.dataset.s === t.step));
+    document.getElementById("aesRound").textContent = t.round === 0 ? "Ronda 0 · llave inicial" : `Ronda ${t.round} de 14`;
+    document.querySelectorAll("#aesBar i").forEach((b, k) => { b.className = k + 1 < t.round ? "done" : k + 1 === t.round ? "now" : ""; });
+    if (step === TRACE.length - 1) {
+      document.getElementById("aesVerify").innerHTML = FIPS_OK ? "✓ Salida 8ea2b7ca… = vector C.3 de FIPS-197" : "Salida no coincide";
+      step = 0; clearTimers(i);
+      later(i, () => { document.getElementById("aesVerify").textContent = ""; paintState(PT, null); every(i, run, 640); }, 3500);
+      return;
+    }
+    step++;
+  };
+  const run = () => tick();
+  later(i, () => every(i, run, 640), 1200);
+};
+leave[4] = () => document.querySelectorAll("#keys15 i").forEach(b => b.style.height = "0");
+
+// 06 · espacio de claves que se escribe + barras
+const KEYSPACE = "115792089237316195423570985008687907853269984665640564039457584007913129639936";
+enter[5] = (el, i) => {
+  const out = document.getElementById("keyspace"); out.textContent = ""; let n = 0;
+  later(i, () => every(i, () => { n = Math.min(KEYSPACE.length, n + 2); out.textContent = KEYSPACE.slice(0, n); }, 28), 500);
+  const u = document.getElementById("barU"), k = document.getElementById("barK");
+  u.style.width = "0"; k.style.width = "0";
+  later(i, () => { u.style.width = "0.6%"; k.style.width = "100%"; }, 1200);
+};
+
+// 07 · paquetes viajando por las aristas
+const PACKETS = ["m1", "m2", "m3", "m4", "m5", "m6", "m7"];
+enter[6] = (el, i) => later(i, () => PACKETS.forEach((id, k) => later(i, () => { const m = document.getElementById(id); m.beginElement(); m.parentNode.classList.add("on"); }, k * 180)), 2600);
+leave[6] = () => PACKETS.forEach(id => { const m = document.getElementById(id); m.endElement(); m.parentNode.classList.remove("on"); });
+
+// 08 · bits que vuelan a posiciones barajadas por AES-CTR
+const COLS = 30, ROWS = 20, NBITS = 40;
+const DEMO_KEY = Array.from({ length: 32 }, (_, k) => (k * 37 + 11) & 0xff);
+const POSITIONS = shuffle(COLS * ROWS, NBITS, DEMO_KEY);
+const MSG = "Shrek".split("").flatMap(ch => ch.charCodeAt(0).toString(2).padStart(8, "0").split("")).map(Number);
+(() => {
+  const mb = document.getElementById("msgbits");
+  MSG.forEach((b, k) => { const i = document.createElement("i"); i.textContent = b; if (b) i.className = "b1"; i.title = `bit ${k}`; mb.appendChild(i); });
+})();
+enter[7] = (el, i) => {
+  const canvas = document.getElementById("canvas8");
+  canvas.querySelectorAll(".fly").forEach(f => f.remove());
+  const bits = [...document.querySelectorAll("#msgbits i")]; bits.forEach(b => b.classList.remove("gone"));
+  const cw = 820 / COLS, ch = 560 / ROWS;
+  POSITIONS.forEach((p, k) => later(i, () => {
+    const x = (p % COLS) * cw + cw / 2, y = ((p / COLS) | 0) * ch + ch / 2;
+    const d = document.createElement("div"); d.className = `fly ${MSG[k] ? "one" : ""}`;
+    if (k < 8) { const n = document.createElement("span"); n.className = "n"; n.textContent = k; d.appendChild(n); }
+    d.style.left = `${x}px`; d.style.top = `${y}px`; canvas.appendChild(d);
+    bits[k].classList.add("gone");
+    // Arco + squash & stretch al aterrizar (Pixar).
+    const sx = -700, sy = 520 - y;
+    d.animate([
+      { transform: `translate(${sx}px, ${sy}px) scale(.6)`, opacity: 0 },
+      { transform: `translate(${sx * .45}px, ${sy * .2 - 220}px) scale(1.1, .9)`, opacity: 1, offset: .45 },
+      { transform: `translate(0, -6px) scale(.8, 1.3)`, offset: .82 },
+      { transform: `translate(0, 0) scale(1.4, .6)`, offset: .9 },
+      { transform: `translate(0, 0) scale(1)` },
+    ], { duration: 900, easing: "cubic-bezier(.3,.7,.4,1)", fill: "both" });
+  }, 1100 + k * 85));
+  // El burro salta palabra por palabra.
+  const q = document.getElementById("donkeyQ");
+  if (!q.dataset.done) { q.innerHTML = q.textContent.split(" ").map((w, k) => `<span style="--i:${k}">${w}</span>`).join(" "); q.dataset.done = 1; }
+};
+
+// 09 · byte, valor y píxeles reales
+const ZOOM_BEFORE = [183,183,183,184,183,183,183,183,182,183,183,183,183,182,183,183,183,183,183,183,183,182,183,183,183,183,183,183,184,183,183,183,183,184,183,182,183,183,183,183];
+const ZOOM_AFTER  = [184,182,182,184,183,183,183,183,182,183,183,183,183,182,183,183,183,184,183,183,183,181,183,183,184,183,183,183,184,182,183,183,183,183,182,183,183,183,183,183];
+const shade = v => `rgb(${Math.round(v * .324)}, ${Math.round(v * .775)}, ${v})`;
+enter[8] = (el, i) => {
+  const byte = document.getElementById("byte"); const paint = v => {
+    byte.innerHTML = v.toString(2).padStart(8, "0").split("").map((b, k) => `<div class="${k === 7 ? "lsb" : ""}"><b>${b}</b><small>${2 ** (7 - k)}</small></div>`).join("");
+  };
+  let v = 182; paint(v);
+  const sw1 = document.getElementById("sw1"), sw2 = document.getElementById("sw2");
+  const show = () => { document.getElementById("vFrom").textContent = 182; document.getElementById("vTo").textContent = v; sw1.style.background = shade(182); sw2.style.background = shade(v); };
+  show();
+  every(i, () => { v = v === 182 ? 183 : v === 183 ? 181 : 182; paint(v); byte.querySelector(".lsb").classList.add("tick"); show(); }, 1700);
+  const px = document.getElementById("px");
+  px.innerHTML = ZOOM_BEFORE.map(b => `<span>${b}</span>`).join("");
+  const cells = [...px.children];
+  later(i, () => ZOOM_AFTER.forEach((a, k) => { if (a !== ZOOM_BEFORE[k]) later(i, () => { cells[k].textContent = a; cells[k].classList.add("ch"); }, k * 60); }), 1500);
+};
+
+// 10 · contadores con slow-out
+enter[9] = (el, i) => el.querySelectorAll("[data-count]").forEach((n, k) => {
+  const target = parseFloat(n.dataset.count), fmt = n.dataset.fmt; const t0 = performance.now() + 500 + k * 150; const dur = 1600;
+  const frame = now => {
+    const t = Math.max(0, Math.min(1, (now - t0) / dur)); const e = 1 - Math.pow(1 - t, 4); const v = target * e;
+    n.textContent = fmt === "1" ? v.toLocaleString("es", { minimumFractionDigits: 1, maximumFractionDigits: 1 }) : Math.round(v).toLocaleString("es");
+    if (t < 1 && current === 9) requestAnimationFrame(frame);
+  };
+  requestAnimationFrame(frame);
+});
+
+// 11 · el escáner pasa y sella cada fila
+enter[10] = (el, i) => {
+  const stamps = [...el.querySelectorAll(".stamp")]; stamps.forEach(s => s.classList.remove("on"));
+  const scan = document.getElementById("scan"); scan.classList.remove("run");
+  later(i, () => { void scan.offsetWidth; scan.classList.add("run"); }, 1300);
+  stamps.forEach((s, k) => later(i, () => s.classList.add("on"), 1700 + k * 380));
+};
+
+// 12 · invertir un bit → el pantano reacciona
+(() => {
+  document.getElementById("flipBtn").onclick = e => {
+    e.stopPropagation();
+    const sw = document.getElementById("swamp"), err = document.getElementById("err");
+    sw.classList.remove("shake"); err.classList.remove("on"); void sw.offsetWidth;
+    sw.classList.add("shake"); setTimeout(() => err.classList.add("on"), 260);
+  };
+})();
+enter[11] = () => { document.getElementById("err").classList.remove("on"); document.getElementById("swamp").classList.remove("shake"); };
+
+// 14 · fin de cuento + confeti de bits
+(() => {
+  const f = document.getElementById("fin");
+  f.innerHTML = [...f.textContent].map((c, k) => `<span style="--i:${k}">${c === " " ? "&nbsp;" : c}</span>`).join("");
+  document.getElementById("copyBtn").onclick = async e => {
+    e.stopPropagation(); const b = e.currentTarget;
+    try { await navigator.clipboard.writeText(document.getElementById("cmdText").textContent); b.textContent = "Copiado ✓"; } catch { b.textContent = "Selecciónalo"; }
+    setTimeout(() => b.textContent = "Copiar", 1800);
+  };
+})();
+enter[13] = (el, i) => {
+  const box = document.getElementById("confetti"); box.innerHTML = "";
+  for (let k = 0; k < 70; k++) later(i, () => {
+    const s = document.createElement("span"); s.textContent = Math.random() < .5 ? "0" : "1";
+    s.style.left = `${Math.random() * 100}%`; box.appendChild(s);
+    const drift = (Math.random() - .5) * 300, rot = (Math.random() - .5) * 720;
+    s.animate([{ transform: "translate(0,0) rotate(0)", opacity: 1 }, { transform: `translate(${drift}px, 960px) rotate(${rot}deg)`, opacity: .2 }],
+      { duration: 2600 + Math.random() * 2200, easing: "cubic-bezier(.2,.6,.4,1)", fill: "forwards" });
+  }, 1600 + k * 40);
+};
+
+/* ---------- Inicio ---------- */
+const start = Math.max(0, Math.min(slides.length - 1, (parseInt(location.hash.slice(1)) || 1) - 1));
+go(start);
+const hint = document.getElementById("hint");
+setTimeout(() => hint.classList.add("on"), 1800); setTimeout(() => hint.classList.remove("on"), 7500);
+console.log("AES-256 FIPS-197 C.3:", FIPS_OK ? "ok" : "FALLA");
+</script>
+</body>
+</html>
