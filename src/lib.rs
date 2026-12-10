@@ -19,12 +19,14 @@
 //! [`analysis`] and [`visualize`] measure the result: chi-square attack,
 //! PSNR, LSB plane and change maps. For teaching, [`lab`] runs other
 //! hiding methods to compare against, [`sample`] draws a cover image and
-//! [`aes_rounds`] shows the AES round keys behind the permutation.
+//! [`aes_rounds`] shows the AES round keys behind the permutation, and
+//! [`demo`] simulates an intercepted channel for the class demo.
 
 pub mod aes_rounds;
 pub mod analysis;
 pub mod bits;
 pub mod crypto;
+pub mod demo;
 pub mod error;
 pub mod image_io;
 pub mod lab;

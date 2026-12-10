@@ -1,8 +1,10 @@
 use std::io::{Read, Write};
-use std::path::PathBuf;
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use aes_steganography::analysis;
+use aes_steganography::demo::{self, Mode};
 use aes_steganography::visualize::{self, Channel};
 use aes_steganography::{Cover, stego};
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -102,6 +104,83 @@ enum Command {
         /// Image (PNG).
         input: PathBuf,
     },
+    /// [Demo] Hide a message with the chosen mode and send it over TCP.
+    Send {
+        /// Cover image (PNG).
+        #[arg(short, long)]
+        input: PathBuf,
+        /// Where to send it, `IP:PORT` (the relay, or the receiver directly).
+        #[arg(short, long)]
+        to: String,
+        /// How to hide it.
+        #[arg(long, value_enum, default_value_t = ModeArg::Ours)]
+        mode: ModeArg,
+        /// Also keep a copy of the stego image here (.png).
+        #[arg(long)]
+        save: Option<PathBuf>,
+        #[command(flatten)]
+        source: Source,
+    },
+    /// [Demo] Wait for images and reveal them with the password.
+    Receive {
+        /// Address to listen on.
+        #[arg(short, long, default_value = "0.0.0.0:9000")]
+        listen: String,
+        /// Where to keep the received images.
+        #[arg(long, default_value = "recibidas")]
+        out_dir: PathBuf,
+    },
+    /// [Demo] The compromised node: keeps a copy of each image, analyses it
+    /// and forwards it.
+    Relay {
+        /// Address to listen on (the sender sends here).
+        #[arg(short, long, default_value = "0.0.0.0:9000")]
+        listen: String,
+        /// The receiver, `IP:PORT`.
+        #[arg(short, long)]
+        forward: String,
+        /// Where to keep the intercepted images and their LSB planes.
+        #[arg(long, default_value = "interceptadas")]
+        out_dir: PathBuf,
+        /// Passwords to try, one per line (dictionary attack).
+        #[arg(short, long)]
+        wordlist: Option<PathBuf>,
+        /// Flip the LSB of this share of the values before forwarding
+        /// (an active attacker), e.g. 0.01.
+        #[arg(long, value_parser = parse_fraction)]
+        tamper: Option<f64>,
+    },
+    /// [Demo] Analyse an intercepted image without the password.
+    Spy {
+        /// Image (PNG).
+        input: PathBuf,
+        /// Passwords to try, one per line (dictionary attack).
+        #[arg(short, long)]
+        wordlist: Option<PathBuf>,
+        /// Also draw its LSB plane here (.png).
+        #[arg(long)]
+        lsb: Option<PathBuf>,
+    },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum ModeArg {
+    /// No encryption, no permutation (classic LSB).
+    Plain,
+    /// AES-256-GCM written in order, no permutation.
+    Sequential,
+    /// Format v1: AES-256-GCM + permutation + LSB matching.
+    Ours,
+}
+
+impl From<ModeArg> for Mode {
+    fn from(arg: ModeArg) -> Self {
+        match arg {
+            ModeArg::Plain => Mode::Plain,
+            ModeArg::Sequential => Mode::Sequential,
+            ModeArg::Ours => Mode::Ours,
+        }
+    }
 }
 
 #[derive(Args)]
@@ -151,16 +230,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             output,
             source,
         } => {
-            let data = match (source.message, source.file) {
-                (Some(message), _) => message.into_bytes(),
-                (_, Some(path)) if path.as_os_str() == "-" => {
-                    let mut buf = Vec::new();
-                    std::io::stdin().read_to_end(&mut buf)?;
-                    buf
-                }
-                (_, Some(path)) => std::fs::read(path)?,
-                (None, None) => unreachable!("clap requires one source"),
-            };
+            let data = source.read()?;
             let mut cover = Cover::load(&input)?;
             let capacity = stego::capacity(&cover);
             if data.len() > capacity {
@@ -261,8 +331,227 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 stego::capacity(&cover)
             );
         }
+        Command::Send {
+            input,
+            to,
+            mode,
+            save,
+            source,
+        } => {
+            let mode = Mode::from(mode);
+            let data = source.read()?;
+            let mut cover = Cover::load(&input)?;
+            let password = if mode.needs_password() {
+                password(true)?
+            } else {
+                Zeroizing::new(String::new())
+            };
+            let changed = demo::hide(
+                mode,
+                &mut cover,
+                password.as_bytes(),
+                &data,
+                &mut rand::rng(),
+            )?;
+            if let Some(path) = save {
+                cover.save(&path)?;
+            }
+            let png = cover.to_png()?;
+            let mut stream = TcpStream::connect(&to)?;
+            demo::write_frame(&mut stream, mode, &png)?;
+            println!("[emisor] modo: {} — {}", mode.name(), mode.describe());
+            println!(
+                "[emisor] {} bytes ocultos, {changed} valores de color cambiados",
+                data.len()
+            );
+            println!("[emisor] imagen de {} KiB enviada a {to}", png.len() / 1024);
+        }
+        Command::Receive { listen, out_dir } => {
+            let password = password(false)?;
+            std::fs::create_dir_all(&out_dir)?;
+            let listener = TcpListener::bind(&listen)?;
+            println!("[receptor] escuchando en {listen}");
+            for (n, stream) in listener.incoming().enumerate() {
+                if let Err(err) = receive_one(stream?, n + 1, &out_dir, &password) {
+                    eprintln!("[receptor] error: {err}");
+                }
+            }
+        }
+        Command::Relay {
+            listen,
+            forward,
+            out_dir,
+            wordlist,
+            tamper,
+        } => {
+            let guesses = read_wordlist(wordlist.as_deref())?;
+            std::fs::create_dir_all(&out_dir)?;
+            let listener = TcpListener::bind(&listen)?;
+            println!("[espía] nodo intermedio en {listen}, reenvía a {forward}");
+            if let Some(rate) = tamper {
+                println!(
+                    "[espía] modo activo: altera el {:.2} % de los LSB antes de reenviar",
+                    rate * 100.0
+                );
+            }
+            for (n, stream) in listener.incoming().enumerate() {
+                if let Err(err) = relay_one(stream?, n + 1, &forward, &out_dir, &guesses, tamper) {
+                    eprintln!("[espía] error: {err}");
+                }
+            }
+        }
+        Command::Spy {
+            input,
+            wordlist,
+            lsb,
+        } => {
+            let cover = Cover::load(&input)?;
+            let guesses = read_wordlist(wordlist.as_deref())?;
+            print_report(&demo::spy(&cover, &guesses));
+            if let Some(path) = lsb {
+                visualize::lsb_plane(&cover, Channel::Green, 1)?.save(&path)?;
+                println!("[espía] plano LSB guardado en {}", path.display());
+            }
+        }
     }
     Ok(())
+}
+
+type AnyResult<T> = Result<T, Box<dyn std::error::Error>>;
+
+impl Source {
+    fn read(self) -> AnyResult<Vec<u8>> {
+        Ok(match (self.message, self.file) {
+            (Some(message), _) => message.into_bytes(),
+            (_, Some(path)) if path.as_os_str() == "-" => {
+                let mut buf = Vec::new();
+                std::io::stdin().read_to_end(&mut buf)?;
+                buf
+            }
+            (_, Some(path)) => std::fs::read(path)?,
+            (None, None) => unreachable!("clap requires one source"),
+        })
+    }
+}
+
+fn receive_one(mut stream: TcpStream, n: usize, out_dir: &Path, password: &str) -> AnyResult<()> {
+    let from = stream.peer_addr()?;
+    let (mode, png) = demo::read_frame(&mut stream)?;
+    let path = out_dir.join(format!("recibida_{n}_{}.png", mode.name()));
+    std::fs::write(&path, &png)?;
+    println!(
+        "\n[receptor] #{n} desde {from}: modo {} ({})",
+        mode.name(),
+        mode.describe()
+    );
+    println!("[receptor] guardada en {}", path.display());
+    let cover = Cover::decode(&png, u32::MAX)?;
+    match demo::reveal(mode, &cover, password.as_bytes()) {
+        Ok(data) => println!("[receptor] mensaje: {}", preview(&data)),
+        Err(_) => println!("[receptor] NO se pudo leer: contraseña incorrecta o imagen alterada"),
+    }
+    Ok(())
+}
+
+fn relay_one(
+    mut stream: TcpStream,
+    n: usize,
+    forward: &str,
+    out_dir: &Path,
+    guesses: &[String],
+    tamper: Option<f64>,
+) -> AnyResult<()> {
+    let from = stream.peer_addr()?;
+    let (mode, png) = demo::read_frame(&mut stream)?;
+    let base = out_dir.join(format!("interceptada_{n}"));
+    let copy = base.with_extension("png");
+    std::fs::write(&copy, &png)?;
+    let mut cover = Cover::decode(&png, u32::MAX)?;
+
+    println!("\n================ imagen #{n} interceptada ================");
+    println!(
+        "[espía] de {from}, {} KiB, copia en {}",
+        png.len() / 1024,
+        copy.display()
+    );
+    println!(
+        "[espía] (la trama dice modo «{}»; el análisis NO lo usa, solo mira los píxeles)",
+        mode.name()
+    );
+    print_report(&demo::spy(&cover, guesses));
+    let plane = out_dir.join(format!("interceptada_{n}_lsb.png"));
+    visualize::lsb_plane(&cover, Channel::Green, 1)?.save(&plane)?;
+    println!("[espía] plano LSB en {}", plane.display());
+
+    let png = match tamper {
+        Some(rate) => {
+            let flipped = demo::tamper(&mut cover, rate, &mut rand::rng());
+            println!("[espía] imagen ALTERADA: {flipped} LSB invertidos antes de reenviar");
+            cover.to_png()?
+        }
+        None => png,
+    };
+    let mut out = TcpStream::connect(forward)?;
+    demo::write_frame(&mut out, mode, &png)?;
+    println!("[espía] reenviada a {forward}");
+    Ok(())
+}
+
+fn print_report(r: &demo::Report) {
+    let yes_no = |b: bool| if b { "SÍ" } else { "no" };
+    println!("[espía] --- análisis sin contraseña ---");
+    match &r.plain_text {
+        Some(text) => println!(
+            "[espía] lectura directa de los LSB en orden: «{}»",
+            preview(text)
+        ),
+        None => println!("[espía] lectura directa de los LSB en orden: nada legible"),
+    }
+    println!(
+        "[espía] chi-cuadrado (primer 10 %):       p = {:.3}  detectado: {}",
+        r.chi_square,
+        yes_no(r.chi_square > demo::CHI_DETECTED)
+    );
+    println!(
+        "[espía] RS (fracción con bits reemplazados): {:.3}  detectado: {}",
+        r.rs,
+        yes_no(r.rs > demo::RS_DETECTED)
+    );
+    if r.tried > 0 {
+        match &r.cracked {
+            Some((password, mode, data)) => println!(
+                "[espía] diccionario: contraseña «{password}» encontrada ({}): «{}»",
+                mode.name(),
+                preview(data)
+            ),
+            None => println!(
+                "[espía] diccionario: {} contraseñas probadas, ninguna sirve",
+                r.tried
+            ),
+        }
+    }
+    let verdict = if r.plain_text.is_some() {
+        "MENSAJE LEÍDO: sin cifrado no hay secreto"
+    } else if r.cracked.is_some() {
+        "MENSAJE LEÍDO: la contraseña era débil"
+    } else if r.detected() {
+        "hay datos ocultos, pero cifrados: no se pueden leer"
+    } else {
+        "no se detecta nada: la imagen parece limpia"
+    };
+    println!("[espía] VEREDICTO: {verdict}");
+}
+
+fn read_wordlist(path: Option<&Path>) -> AnyResult<Vec<String>> {
+    let Some(path) = path else {
+        return Ok(Vec::new());
+    };
+    Ok(std::fs::read_to_string(path)?
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(String::from)
+        .collect())
 }
 
 fn parse_fraction(s: &str) -> Result<f64, String> {
@@ -293,4 +582,15 @@ fn password(confirm: bool) -> Result<Zeroizing<String>, Box<dyn std::error::Erro
         }
     }
     Ok(password)
+}
+
+/// The message as text, cut to its first 160 characters when longer.
+fn preview(data: &[u8]) -> String {
+    const SHOWN: usize = 160;
+    let text = String::from_utf8_lossy(data);
+    if text.chars().count() <= SHOWN {
+        return text.into_owned();
+    }
+    let head: String = text.chars().take(SHOWN).collect();
+    format!("{head}… ({} bytes en total)", data.len())
 }
