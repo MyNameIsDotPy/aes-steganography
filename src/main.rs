@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use aes_steganography::analysis;
+use aes_steganography::lab::{self, Method};
 use aes_steganography::visualize::{self, Channel};
 use aes_steganography::{Cover, stego};
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -34,6 +35,11 @@ enum Command {
         output: PathBuf,
         #[command(flatten)]
         source: Source,
+        /// How to hide the data. Only `ours` (format v1) can be revealed;
+        /// the others exist to compare against it with diff, lsb-plane and
+        /// analyze.
+        #[arg(long, value_enum, default_value_t = MethodArg::Ours)]
+        method: MethodArg,
     },
     /// Read and decrypt hidden data from a PNG image.
     Reveal {
@@ -115,6 +121,32 @@ struct Source {
     file: Option<PathBuf>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum MethodArg {
+    /// Plaintext, in order from the first pixel, LSB replacement.
+    Classic,
+    /// AES-256-GCM, but in order from the first pixel, LSB replacement.
+    SequentialAes,
+    /// AES-256-GCM, dispersed by the key, LSB replacement.
+    DispersedReplace,
+    /// Plaintext, dispersed by the key, LSB matching.
+    DispersedPlain,
+    /// Format v1: AES-256-GCM, dispersed, LSB matching, masked header.
+    Ours,
+}
+
+impl From<MethodArg> for Method {
+    fn from(arg: MethodArg) -> Self {
+        match arg {
+            MethodArg::Classic => Method::Classic,
+            MethodArg::SequentialAes => Method::SequentialAes,
+            MethodArg::DispersedReplace => Method::DispersedReplace,
+            MethodArg::DispersedPlain => Method::DispersedPlain,
+            MethodArg::Ours => Method::Ours,
+        }
+    }
+}
+
 #[derive(Clone, Copy, ValueEnum)]
 enum ChannelArg {
     All,
@@ -150,6 +182,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             input,
             output,
             source,
+            method,
         } => {
             let data = match (source.message, source.file) {
                 (Some(message), _) => message.into_bytes(),
@@ -171,7 +204,20 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 .into());
             }
             let password = password(true)?;
-            let changed = stego::hide(&mut cover, password.as_bytes(), &data, &mut rand::rng())?;
+            let changed = if method == MethodArg::Ours {
+                stego::hide(&mut cover, password.as_bytes(), &data, &mut rand::rng())?
+            } else {
+                let out = lab::run(
+                    method.into(),
+                    &cover,
+                    password.as_bytes(),
+                    &data,
+                    &mut rand::rng(),
+                )?;
+                cover = out.stego;
+                eprintln!("note: this method is for comparison only; `reveal` can't read it back");
+                out.changed
+            };
             cover.save(&output)?;
             eprintln!(
                 "hid {} bytes, changed {changed} of {} color values",
